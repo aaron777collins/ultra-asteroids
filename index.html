@@ -55,9 +55,10 @@ const FLUNG_UFO_TIME  = 2.5;   // seconds a slingshot saucer stays a projectile
 const INJECT_TIME     = 1.6;   // seconds the saucer takes to pump a rock full
 const UFO_INJECT_RANGE = 520;  // px — saucer will only inject rocks within this
 const ARMOR_HITS      = 2;     // extra hits an armored rock absorbs
-const G_CONST         = 16000; // universal gravity — every mass tugs on every other
-const G_SOFT          = 625;   // softening (25px)² so close passes don't spike
-const G_MAX           = 240;   // cap on combined ordinary-gravity acceleration
+const G_CONST         = 2.5e6; // universal gravity — every mass tugs on every other
+const G_SOFT          = 400;   // softening (20px)² so close passes don't spike
+const G_MAX           = 260;   // cap on combined ordinary-gravity acceleration
+const GRAV_BULLET     = 24;    // shots are light: gravity hits them 24x harder
 const BH_G            = 2.0e6; // black hole pull strength
 const BH_SOFT         = 900;   // black hole softening
 const BH_MAX          = 700;   // cap on black hole acceleration
@@ -806,7 +807,7 @@ function updateBases(dt) {
         b.turretTimers[k] = rand(1.6, 2.6);
         const tp = turretPos(b, k);
         const ang = Math.atan2(ship.y - tp.y, ship.x - tp.x) + rand(-0.1, 0.1);
-        ufoBullets.push({ x: tp.x, y: tp.y, vx: Math.cos(ang) * 340, vy: Math.sin(ang) * 340, life: 3 });
+        ufoBullets.push({ x: tp.x, y: tp.y, vx: Math.cos(ang) * 340, vy: Math.sin(ang) * 340, life: 3, grace: 0.25 });
         sfx.ufoFire();
       }
     }
@@ -835,7 +836,7 @@ function updateMinions(dt) {
     if (m.fireTimer <= 0 && d < 520) {
       m.fireTimer = rand(1.3, 2.1);
       const ang = Math.atan2(dy, dx) + rand(-0.12, 0.12);
-      ufoBullets.push({ x: m.x, y: m.y, vx: Math.cos(ang) * 300, vy: Math.sin(ang) * 300, life: 2.5 });
+      ufoBullets.push({ x: m.x, y: m.y, vx: Math.cos(ang) * 300, vy: Math.sin(ang) * 300, life: 2.5, grace: 0.25 });
       sfx.ufoFire();
     }
   }
@@ -1051,10 +1052,11 @@ function updateLarvae(dt) {
 
 /* ---------------- update ---------------- */
 /* ---------------- gravity ---------------- */
-// Every mass tugs on every other: rocks, the saucer, the ship, bullets, power-ups.
+// Every mass tugs on every other — rocks, saucers, the ship, bases, the monster,
+// drones, wingmen, larvae — and everything falls: bullets, power-ups, debris.
 // Black holes dominate everything nearby and consume what crosses the horizon.
 function applyGravity(dt) {
-  const pull = (b, skip, isShip) => {
+  const pull = (b, skip, isShip, gm) => {
     let ax = 0, ay = 0;
     for (const a of asteroids) { // rock gravity scales with density-weighted mass
       if (a === skip) continue;
@@ -1072,7 +1074,7 @@ function applyGravity(dt) {
     if (!isShip && state === "playing") { // even the ship has a (small) gravity well
       const dx = ship.x - b.x, dy = ship.y - b.y;
       const d2 = dx * dx + dy * dy + G_SOFT;
-      const f = G_CONST * 1.5 / (d2 * Math.sqrt(d2));
+      const f = G_CONST * 1 / (d2 * Math.sqrt(d2));
       ax += dx * f; ay += dy * f;
     }
     for (const bs of bases) { // enemy bases are huge
@@ -1081,9 +1083,36 @@ function applyGravity(dt) {
       const f = G_CONST * 8 / (d2 * Math.sqrt(d2));
       ax += dx * f; ay += dy * f;
     }
+    if (monster && monster !== skip) { // the monster is a living gravity well
+      const dx = monster.x - b.x, dy = monster.y - b.y;
+      const d2 = dx * dx + dy * dy + G_SOFT;
+      const f = G_CONST * 6 / (d2 * Math.sqrt(d2));
+      ax += dx * f; ay += dy * f;
+    }
+    for (const m of minions) { // and so is everything else alive
+      if (m === skip) continue;
+      const dx = m.x - b.x, dy = m.y - b.y;
+      const d2 = dx * dx + dy * dy + G_SOFT;
+      const f = G_CONST * 0.6 / (d2 * Math.sqrt(d2));
+      ax += dx * f; ay += dy * f;
+    }
+    for (const w of squadron) {
+      if (w === skip) continue;
+      const dx = w.x - b.x, dy = w.y - b.y;
+      const d2 = dx * dx + dy * dy + G_SOFT;
+      const f = G_CONST * 0.8 / (d2 * Math.sqrt(d2));
+      ax += dx * f; ay += dy * f;
+    }
+    for (const l of larvae) {
+      if (l === skip) continue;
+      const dx = l.x - b.x, dy = l.y - b.y;
+      const d2 = dx * dx + dy * dy + G_SOFT;
+      const f = G_CONST * 0.35 / (d2 * Math.sqrt(d2));
+      ax += dx * f; ay += dy * f;
+    }
     const mag = Math.hypot(ax, ay);
     if (mag > G_MAX) { ax *= G_MAX / mag; ay *= G_MAX / mag; }
-    b.vx += ax * dt; b.vy += ay * dt;
+    b.vx += ax * gm * dt; b.vy += ay * gm * dt; // light shots feel it 24x harder
     for (const bh of blackHoles) { // black holes: much stronger, separately capped
       const dx = bh.x - b.x, dy = bh.y - b.y;
       const d2 = dx * dx + dy * dy + BH_SOFT;
@@ -1091,14 +1120,20 @@ function applyGravity(dt) {
       let f = BH_G / (d2 * Math.sqrt(d2));
       const m = f * d;
       if (m > BH_MAX) f *= BH_MAX / m;
-      b.vx += dx * f * dt; b.vy += dy * f * dt;
+      b.vx += dx * f * gm * dt; b.vy += dy * f * gm * dt;
     }
   };
-  for (const a of asteroids) pull(a, a, false);
-  if (ufo && !ufo.flingUfo) pull(ufo, ufo, false);
-  if (state === "playing") pull(ship, ship, true);
-  for (const b of bullets) pull(b, null, false);
-  for (const p of powerups) pull(p, null, false);
+  for (const a of asteroids) pull(a, a, false, 1);
+  if (ufo && !ufo.flingUfo) pull(ufo, ufo, false, 1);
+  if (state === "playing") pull(ship, ship, true, 1);
+  for (const b of bullets) pull(b, null, false, GRAV_BULLET);
+  for (const b of ufoBullets) pull(b, null, false, GRAV_BULLET);
+  for (const p of powerups) pull(p, null, false, 1);
+  for (const m of minions) pull(m, null, false, 1);
+  for (const w of squadron) pull(w, null, false, 1);
+  for (const l of larvae) pull(l, null, false, 1);
+  if (monster) pull(monster, monster, false, 1);
+  for (const p of particles) pull(p, null, false, 0.5); // debris drifts and gets swallowed
 }
 
 function updateBlackHoles(dt) {
@@ -1147,6 +1182,27 @@ function updateBlackHoles(dt) {
         burst(w.x, w.y, 12, "170,110,255", 180);
         sfx.bhEat();
       }
+    }
+    // drones and larvae get snapped up too
+    for (let j = minions.length - 1; j >= 0; j--) {
+      const m = minions[j];
+      if (Math.hypot(m.x - bh.x, m.y - bh.y) < BH_HORIZON + m.r) {
+        burst(m.x, m.y, 8, "170,110,255", 120);
+        minions.splice(j, 1);
+        sfx.bhEat();
+      }
+    }
+    for (let j = larvae.length - 1; j >= 0; j--) {
+      const l = larvae[j];
+      if (Math.hypot(l.x - bh.x, l.y - bh.y) < BH_HORIZON + l.r) {
+        burst(l.x, l.y, 8, "200,140,255", 120);
+        larvae.splice(j, 1);
+        sfx.bhEat();
+      }
+    }
+    // the monster: swallowed whole (eggs riding its rocks go with it)
+    if (monster && Math.hypot(monster.x - bh.x, monster.y - bh.y) < BH_HORIZON + monster.r) {
+      destroyMonster();
     }
     // the saucer is no match for it
     if (ufo && Math.hypot(ufo.x - bh.x, ufo.y - bh.y) < BH_HORIZON + ufo.r) {
@@ -1588,7 +1644,7 @@ function update(dt) {
         ufo.fireTimer = rand(1.0, 1.8);
         const dx = ship.x - ufo.x, dy = ship.y - ufo.y;
         const ang = Math.atan2(dy, dx) + rand(-0.15, 0.15);
-        ufoBullets.push({ x: ufo.x, y: ufo.y, vx: Math.cos(ang) * 380, vy: Math.sin(ang) * 380, life: 3 });
+        ufoBullets.push({ x: ufo.x, y: ufo.y, vx: Math.cos(ang) * 380, vy: Math.sin(ang) * 380, life: 3, grace: 0.25 });
         sfx.ufoFire();
       }
       const distShip = Math.hypot(ship.x - ufo.x, ship.y - ufo.y);
@@ -1677,6 +1733,114 @@ function update(dt) {
         }
         continue;
       }
+    }
+    // enemy fire chews through rocks like any other shot — push, spin, flash,
+    // hit count down, shatter when spent
+    let rockHit = false;
+    for (let j = asteroids.length - 1; j >= 0; j--) {
+      const a = asteroids[j];
+      if (a === beamTarget) continue; // held rocks are soaked by the shield check above
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const rr = a.r + 2;
+      if (dx * dx + dy * dy < rr * rr) {
+        ufoBullets.splice(i, 1);
+        rockHit = true;
+        const inv = 1 / (Math.hypot(b.vx, b.vy) || 1);
+        const nx = b.vx * inv, ny = b.vy * inv;
+        a.vx += nx * IMPULSE / a.mass;
+        a.vy += ny * IMPULSE / a.mass;
+        const ox = b.x - a.x, oy = b.y - a.y;
+        a.spin = clamp(a.spin + ((ox * ny - oy * nx) / a.r) * SPIN_PER_HIT / Math.sqrt(a.mass), -MAX_SPIN, MAX_SPIN);
+        a.glow = 1;
+        a.hits--;
+        burst(b.x, b.y, 5, "255,140,90", 130);
+        sfx.ufoHit();
+        if (a.hits <= 0) destroyAsteroid(j, nx, ny);
+        break;
+      }
+    }
+    if (rockHit) continue;
+    // crossfire: alien fire hurts alien hardware too — bases, drones, the
+    // monster, eggs, larvae and other saucers all take hits. Muzzle grace
+    // lets a shot clear its own launcher before it can bite.
+    if (b.grace > 0) { b.grace -= dt; }
+    else {
+      let consumed = false;
+      for (let j = bases.length - 1; j >= 0 && !consumed; j--) {
+        const bs = bases[j];
+        const dx = b.x - bs.x, dy = b.y - bs.y;
+        if (dx * dx + dy * dy < bs.r * bs.r) {
+          ufoBullets.splice(i, 1);
+          consumed = true;
+          bs.health--; bs.flash = 1;
+          burst(b.x, b.y, 6, "255,150,90", 150);
+          sfx.ufoHit();
+          if (bs.health <= 0) destroyBase(j);
+        }
+      }
+      for (let j = minions.length - 1; j >= 0 && !consumed; j--) {
+        const m = minions[j];
+        const dx = b.x - m.x, dy = b.y - m.y;
+        if (dx * dx + dy * dy < (m.r + 2) * (m.r + 2)) {
+          ufoBullets.splice(i, 1);
+          consumed = true;
+          burst(m.x, m.y, 10, "140,255,150", 170);
+          sfx.explode(false);
+          score += 50;
+          popups.push({ x: m.x, y: m.y - 12, life: 0.8, text: "+50", color: "140,255,150" });
+          minions.splice(j, 1);
+        }
+      }
+      if (!consumed && monster) {
+        const dx = b.x - monster.x, dy = b.y - monster.y;
+        if (dx * dx + dy * dy < (monster.r + 2) * (monster.r + 2)) {
+          ufoBullets.splice(i, 1);
+          consumed = true;
+          monster.health--; monster.flash = 1;
+          burst(b.x, b.y, 6, "200,140,255", 150);
+          sfx.monsterHit();
+          if (monster.health <= 0) destroyMonster();
+        }
+      }
+      for (let j = eggs.length - 1; j >= 0 && !consumed; j--) {
+        const e = eggs[j];
+        const ep = eggPos(e);
+        const dx = b.x - ep.x, dy = b.y - ep.y;
+        const rr = 5 + e.grow * 9 + 2;
+        if (dx * dx + dy * dy < rr * rr) {
+          ufoBullets.splice(i, 1);
+          consumed = true;
+          burst(ep.x, ep.y, 8, "200,140,255", 140);
+          score += 25;
+          popups.push({ x: ep.x, y: ep.y - 10, life: 0.8, text: "+25", color: "200,140,255" });
+          eggs.splice(j, 1);
+        }
+      }
+      for (let j = larvae.length - 1; j >= 0 && !consumed; j--) {
+        const l = larvae[j];
+        const dx = b.x - l.x, dy = b.y - l.y;
+        if (dx * dx + dy * dy < (l.r + 2) * (l.r + 2)) {
+          ufoBullets.splice(i, 1);
+          consumed = true;
+          burst(l.x, l.y, 8, "200,140,255", 150);
+          sfx.explode(false);
+          score += 75;
+          popups.push({ x: l.x, y: l.y - 10, life: 0.8, text: "+75", color: "200,140,255" });
+          larvae.splice(j, 1);
+        }
+      }
+      if (!consumed && ufo) {
+        const dx = b.x - ufo.x, dy = b.y - ufo.y;
+        if (dx * dx + dy * dy < ufo.r * ufo.r) {
+          ufoBullets.splice(i, 1);
+          consumed = true;
+          ufo.health--;
+          burst(b.x, b.y, 6, "255,220,150", 160);
+          if (ufo.health <= 0) destroyUfo();
+          else sfx.ufoHit();
+        }
+      }
+      if (consumed) continue;
     }
     if (state === "playing" && ship.inv <= 0) {
       const dx = b.x - ship.x, dy = b.y - ship.y;
