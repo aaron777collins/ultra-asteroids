@@ -23,6 +23,8 @@ https://aaron777collins.github.io/ultra-asteroids/
 - **Impact physics** — bullets push rocks, torque them into a spin, and flash them red. Rocks bounce off each other with mass-weighted momentum and spin exchange (no explosions).
 - **Tractor beam** — saucers always drop a tractor power-up (3 charges). Grab a rock — or the saucer itself — and slingshot it as a weapon. Flung rocks smash other rocks and one-shot UFOs.
 - **Hostile saucers** — they shoot aimed bullets, capture *you* with a red tractor beam (1-second lock-on telegraph you can dodge — then thrust is halved while reeled in; break free!), and **inject power into asteroids**, growing them a size and armoring them (+hits, plating mass, steel rivets).
+- **Gravity physics** — every rock has a density (denser = darker + heavier) and each one tugs on everything around it: bullets curve, rocks clump and slingshot each other, and the ship feels their pull on close passes. The saucer and even your ship have gravity wells too.
+- **Black holes** — appear from wave 2 (up to 3). They bend every trajectory, swallow rocks, bullets, power-ups and saucers, and consume your ship on contact — not even a shield saves you. Swirling accretion disk and all.
 - **Multi-hit asteroids** that split into faster chunks, gold bonus rocks (5x points, guaranteed drop), shockwaves, combos up to x5, and score popups.
 - **Power-ups** — shield (rams rocks), triple shot, rapid fire, tractor beam.
 - **All sounds synthesized** with the Web Audio API — zero assets, one file.
