@@ -281,8 +281,30 @@ window.addEventListener("pointerdown", () => { initAudio(); if (state === "over"
 
 /* ---------------- setup ---------------- */
 function resize() {
+  const ow = W, oh = H;
   W = canvas.width = window.innerWidth;
   H = canvas.height = window.innerHeight;
+  // keep the field coherent across window changes: rescale everything into
+  // the new bounds instead of leaving it clustered in a corner
+  if (ow > 0 && oh > 0 && (ow !== W || oh !== H)) {
+    const sx = W / ow, sy = H / oh;
+    const scalePos = (o) => { o.x *= sx; o.y *= sy; };
+    for (const a of asteroids) scalePos(a);
+    for (const b of bullets) scalePos(b);
+    for (const b of ufoBullets) scalePos(b);
+    for (const p of powerups) scalePos(p);
+    for (const p of particles) scalePos(p);
+    for (const p of popups) scalePos(p);
+    for (const s of shockwaves) scalePos(s);
+    for (const b of bases) scalePos(b);
+    for (const m of minions) scalePos(m);
+    for (const w of squadron) scalePos(w);
+    for (const l of larvae) scalePos(l);
+    for (const bh of blackHoles) scalePos(bh);
+    if (ufo) scalePos(ufo);
+    if (monster) { scalePos(monster); monster.trail = []; }
+    scalePos(ship);
+  }
   makeStars();
 }
 window.addEventListener("resize", resize);
@@ -606,6 +628,16 @@ function spawnUfo() {
   sfx.ufoSpawn();
 }
 
+function destroyUfo() {
+  score += 200;
+  burst(ufo.x, ufo.y, 26, "125,255,176", 260);
+  shake = Math.min(shake + 6, 12);
+  sfx.explode(true);
+  spawnPowerup(ufo.x, ufo.y, "tractor"); // saucers always drop the beam
+  if (beamTarget === ufo) beamTarget = null;
+  ufo = null;
+}
+
 /* ---------------- enemy bases, drones & squadron ---------------- */
 function spawnBase() {
   const fromLeft = Math.random() < 0.5;
@@ -660,7 +692,7 @@ function grantSquadron() {
     squadron.push({
       x: ship.x + rand(-50, 50), y: ship.y + rand(-50, 50),
       vx: ship.vx, vy: ship.vy, angle: ship.angle,
-      fireCd: rand(0.3, 0.8), t: rand(0, TAU), slot
+      fireCd: rand(0.3, 0.8), t: rand(0, TAU), slot, r: 8
     });
     added = true;
   }
@@ -1531,6 +1563,39 @@ function update(dt) {
     b.x += b.vx * dt; b.y += b.vy * dt;
     b.life -= dt;
     if (b.life <= 0 || b.x < -20 || b.x > W + 20 || b.y < -20 || b.y > H + 20) { ufoBullets.splice(i, 1); continue; }
+    // the tractor-held object works as a shield: enemy fire stops on it,
+    // landing like any bullet hit — so sustained fire still shatters it
+    if (beamTarget) {
+      const t = beamTarget;
+      const dx = b.x - t.x, dy = b.y - t.y;
+      const tr = t.r + 3;
+      if (dx * dx + dy * dy < tr * tr) {
+        ufoBullets.splice(i, 1);
+        if (t === ufo) {
+          // holding the saucer: it soaks shots meant for you
+          ufo.health--;
+          burst(b.x, b.y, 6, "125,255,176", 160);
+          if (ufo.health <= 0) destroyUfo();
+          else sfx.ufoHit();
+        } else {
+          const inv = 1 / (Math.hypot(b.vx, b.vy) || 1);
+          const nx = b.vx * inv, ny = b.vy * inv;
+          t.vx += nx * IMPULSE / t.mass;
+          t.vy += ny * IMPULSE / t.mass;
+          const ox = b.x - t.x, oy = b.y - t.y;
+          t.spin = clamp(t.spin + ((ox * ny - oy * nx) / t.r) * SPIN_PER_HIT / Math.sqrt(t.mass), -MAX_SPIN, MAX_SPIN);
+          t.glow = 1;
+          t.hits--;
+          burst(b.x, b.y, 6, "110,231,255", 150);
+          sfx.shieldHit();
+          if (t.hits <= 0) {
+            const idx = asteroids.indexOf(t);
+            if (idx >= 0) destroyAsteroid(idx, nx, ny);
+          }
+        }
+        continue;
+      }
+    }
     if (state === "playing" && ship.inv <= 0) {
       const dx = b.x - ship.x, dy = b.y - ship.y;
       const rr = ship.r + 3;
@@ -1566,12 +1631,7 @@ function update(dt) {
         ufo.health--;
         burst(b.x, b.y, 6, "255,220,150", 160);
         if (ufo.health <= 0) {
-          score += 200;
-          burst(ufo.x, ufo.y, 26, "125,255,176", 260);
-          shake = Math.min(shake + 6, 12);
-          sfx.explode(true);
-          spawnPowerup(ufo.x, ufo.y, "tractor"); // saucers always drop the beam
-          ufo = null;
+          destroyUfo();
         } else {
           sfx.ufoHit();
         }
@@ -2256,6 +2316,12 @@ function drawBeam() {
       ctx.arc(ex, ey, beamTarget.r + 7, a0, a0 + 1.1);
       ctx.stroke();
     }
+    // shield shimmer: a faint full ring shows the held object blocks enemy fire
+    ctx.strokeStyle = `rgba(150,240,255,${(0.22 * pulse).toFixed(3)})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(ex, ey, beamTarget.r + 12 + Math.sin(performance.now() / 140) * 2, 0, TAU);
+    ctx.stroke();
   }
 }
 
