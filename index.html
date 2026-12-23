@@ -281,6 +281,7 @@ window.addEventListener("keydown", e => {
   }
   if (state === "over") {
     if (e.code === "KeyR" || e.code === "Enter") reset();
+    else if (e.code === "KeyC" && bestWave > 1) startRun(bestWave);
     else if (e.code === "Escape") toMenu();
   }
 });
@@ -326,18 +327,33 @@ function makeStars() {
   }
 }
 
+// storage helpers: localStorage first, cookie as a fallback for locked-down browsers
+function lsSet(k, v) {
+  try { localStorage.setItem(k, v); } catch (e) {}
+  try { document.cookie = k + "=" + encodeURIComponent(v) + ";max-age=31536000;path=/"; } catch (e) {}
+}
+function lsGet(k) {
+  try { const v = localStorage.getItem(k); if (v != null) return v; } catch (e) {}
+  try {
+    const m = document.cookie.match(new RegExp("(?:^|;\\s*)" + k + "=([^;]*)"));
+    if (m) return decodeURIComponent(m[1]);
+  } catch (e) {}
+  return null;
+}
+
 function loadHigh() {
-  try { highScore = parseInt(localStorage.getItem("asteroids_high") || "0", 10) || 0; }
-  catch (e) { highScore = 0; }
+  highScore = parseInt(lsGet("asteroids_high") || "0", 10) || 0;
   // personal best wave: how far you've ever gotten — continue unlocks from it
-  try { bestWave = Math.max(1, parseInt(localStorage.getItem("asteroids_best_wave") || "1", 10) || 1); }
-  catch (e) { bestWave = 1; }
+  bestWave = Math.max(1, parseInt(lsGet("asteroids_best_wave") || "1", 10) || 1);
 }
 function saveHigh() {
   if (score > highScore) {
     highScore = score;
-    try { localStorage.setItem("asteroids_high", String(highScore)); } catch (e) {}
+    lsSet("asteroids_high", String(highScore));
   }
+}
+function saveBestWave() {
+  lsSet("asteroids_best_wave", String(bestWave));
 }
 
 /* ---------------- asteroids ---------------- */
@@ -378,7 +394,7 @@ function spawnWave() {
   // personal best: remember the furthest wave reached so a run can continue there
   if (wave > bestWave) {
     bestWave = wave;
-    try { localStorage.setItem("asteroids_best_wave", String(bestWave)); } catch (e) {}
+    saveBestWave();
   }
   const count = 3 + wave;
   for (let i = 0; i < count; i++) {
@@ -606,6 +622,7 @@ function killShip() {
   if (lives <= 0) {
     state = "over";
     saveHigh();
+    saveBestWave(); // bank the wave progress even if storage misbehaved mid-run
   } else {
     ship.x = W / 2; ship.y = H / 2;
     ship.vx = ship.vy = 0;
@@ -2733,6 +2750,12 @@ function draw() {
     ctx.fillStyle = "#9fd0ff";
     ctx.font = "18px 'Courier New', monospace";
     ctx.fillText("press R or Enter to restart · Esc for menu", W / 2, H / 2 + (isNewHigh ? 66 : 36));
+    if (bestWave > 1) {
+      // don't force a wave-1 restart: dying still lets you continue your best stage
+      ctx.fillStyle = "#7dff6e";
+      ctx.font = "700 18px 'Courier New', monospace";
+      ctx.fillText("C — CONTINUE FROM WAVE " + bestWave, W / 2, H / 2 + (isNewHigh ? 96 : 66));
+    }
   }
 }
 

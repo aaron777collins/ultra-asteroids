@@ -17,13 +17,13 @@ https://aaron777collins.github.io/ultra-asteroids/
 | P / Esc | Pause |
 | M | Mute |
 | R / Enter | Restart (game over) |
+| C | Continue best wave (game over & menu) |
 | Esc | Back to menu (game over) |
 | Enter / Space | Start new game (menu) |
-| C | Continue from best wave (menu) |
 
 ## Features
 
-- **Menu & personal best** — the game opens on a title menu over a drifting field. Your personal best score and furthest wave are saved locally: **ENTER** starts a new game, **C** continues a fresh run straight at your best wave (score and lives reset, stage hazards scale). Game over offers restart or back-to-menu.
+- **Menu & personal best** — the game opens on a title menu over a drifting field. Your personal best score and furthest wave are saved locally (localStorage, with a cookie fallback): **ENTER** starts a new game, **C** continues a fresh run straight at your best wave (score and lives reset, stage hazards scale). Dying no longer forces a wave-1 restart — the game-over screen offers **C** to continue your best stage too, or **Esc** for the menu. (Progress that survives closing the tab needs a browser context that persists storage — a normal window on the hosted URL is the safe bet.)
 - **Impact physics** — bullets push rocks, torque them into a spin, and flash them red. Rocks bounce off each other with mass-weighted momentum and spin exchange (no explosions).
 - **Tractor beam** — saucers always drop a tractor power-up (3 charges). Grab a rock — or the saucer itself — and slingshot it as a weapon. Flung rocks smash other rocks and one-shot UFOs. **The held object doubles as a shield**: bullets stop on it from *both* sides — enemy fire from turrets, drones and saucers is absorbed before it can reach you, while your own shots and your squadron's slam into the held rock like any asteroid hit. Sustained fire from anywhere still shatters it, so the shield is temporary. The beam itself is limited too: five seconds of firing per burst (usage meter under the charge pips — dry-firing vents it until you release E), and shattering a held rock spends one of its charges.
 - **Hostile saucers** — they shoot aimed bullets, capture *you* with a red tractor beam (1-second lock-on telegraph you can dodge — then thrust is halved while reeled in; break free!), and **inject power into asteroids**, growing them a size and armoring them (+hits, plating mass, steel rivets).
