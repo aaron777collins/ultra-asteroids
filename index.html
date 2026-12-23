@@ -88,7 +88,7 @@ let shieldTime = 0, tripleTime = 0, rapidTime = 0;
 let combo = 0, comboTime = 0;
 let shockwaves = [], popups = [];
 let nextId = 1;
-let tractorCharges = 0, beamHoldTime = 0, beamTarget = null;
+let tractorCharges = 0, beamHoldTime = 0, beamTarget = null, beamOverheat = false;
 let blackHoles = [];
 let bases = [], minions = [], squadron = [];
 let monster = null, monsterTimer = 0;
@@ -155,6 +155,7 @@ const sfx = {
   surge()     { tone(80, 0.9, "sine", 0.12, 240); },
   squadronIn(){ tone(440, 0.1, "square", 0.1); setTimeout(() => tone(660, 0.1, "square", 0.1), 100); setTimeout(() => tone(880, 0.16, "square", 0.1), 200); },
   wingShot()  { tone(950, 0.05, "square", 0.035, 600); },
+  beamCut()   { tone(420, 0.22, "sine", 0.09, 90); },
   monsterSpawn(){ tone(55, 1.0, "sawtooth", 0.13, 110); noise(0.7, 0.1, 260); },
   eggLay()    { tone(240, 0.14, "sine", 0.09, 90); },
   hatch()     { tone(300, 0.12, "square", 0.08, 620); },
@@ -227,7 +228,7 @@ function stopBeamHum() {
   beamNode = null;
 }
 function syncBeamHum() {
-  const want = keys.KeyE && tractorCharges > 0 && !muted && audioCtx && state === "playing" && !paused;
+  const want = keys.KeyE && tractorCharges > 0 && !beamOverheat && !muted && audioCtx && state === "playing" && !paused;
   if (want && !beamNode) startBeamHum();
   if (!want && beamNode) stopBeamHum();
 }
@@ -521,7 +522,14 @@ function injectRock(a) {
 function destroyAsteroid(j, nx, ny) {
   const a = asteroids[j];
   asteroids.splice(j, 1);
-  if (beamTarget === a) beamTarget = null; // don't keep dragging a ghost
+  if (beamTarget === a) {
+    // shattering the held rock still spends a charge — the beam just stops
+    // here (no slingshot), and letting go of E afterwards costs nothing more
+    beamTarget = null;
+    beamHoldTime = 0;
+    tractorCharges = Math.max(0, tractorCharges - 1);
+    sfx.beamCut();
+  }
 
   // combo chain: kills within COMBO_WINDOW seconds stack a multiplier (max x5)
   combo = comboTime > 0 ? combo + 1 : 1;
@@ -601,7 +609,7 @@ function reset() {
   shieldTime = 0; tripleTime = 0; rapidTime = 0;
   combo = 0; comboTime = 0;
   shockwaves = []; popups = [];
-  beamTarget = null; tractorCharges = 0; beamHoldTime = 0;
+  beamTarget = null; tractorCharges = 0; beamHoldTime = 0; beamOverheat = false;
   bases = []; minions = []; squadron = [];
   monster = null; monsterTimer = 0; eggs = []; larvae = [];
   score = 0; wave = 1; lives = 3;
@@ -1209,11 +1217,21 @@ function update(dt) {
 
   // tractor beam (charge-based): grab a rock or the saucer, then slingshot it
   if (state === "playing") {
-    const beamOn = tractorCharges > 0 && !!keys.KeyE;
+    if (!keys.KeyE) beamOverheat = false; // a fresh press resets the vent
+    const beamOn = tractorCharges > 0 && !!keys.KeyE && !beamOverheat;
     // drop the target if it was destroyed
     if (beamTarget && beamTarget !== ufo && (asteroids.indexOf(beamTarget) < 0 || beamTarget.hits <= 0)) beamTarget = null;
 
     if (beamOn) {
+      // usage cap: firing is limited to BEAM_HOLD_LIMIT seconds per burst
+      beamHoldTime += dt;
+      if (beamHoldTime >= BEAM_HOLD_LIMIT && !beamTarget) {
+        beamOverheat = true; // dry fire: vent until the key is released
+        beamHoldTime = 0;
+        sfx.beamCut();
+      }
+    }
+    if (beamOn && !beamOverheat) {
       const fx = Math.cos(ship.angle), fy = Math.sin(ship.angle);
       if (!beamTarget) {
         // acquire the closest target inside the forward cone (rocks + saucer)
@@ -1252,7 +1270,6 @@ function update(dt) {
           a.spin += 1.8 * dt * (a.spin >= 0 ? 1 : -1);
           a.spin = clamp(a.spin, -MAX_SPIN, MAX_SPIN);
         }
-        beamHoldTime += dt;
         if (beamHoldTime >= BEAM_HOLD_LIMIT) releaseBeam(); // held too long — auto-slingshot
       }
     } else if (beamTarget) {
@@ -2275,7 +2292,7 @@ function drawShield() {
 
 function drawBeam() {
   if (state !== "playing") return;
-  if (!keys.KeyE || tractorCharges <= 0) return;
+  if (!keys.KeyE || tractorCharges <= 0 || beamOverheat) return;
   const fx = Math.cos(ship.angle), fy = Math.sin(ship.angle);
   const perpX = -fy, perpY = fx;
   const nx0 = ship.x + fx * ship.r, ny0 = ship.y + fy * ship.r;
@@ -2497,6 +2514,12 @@ function drawHud() {
         ctx.closePath();
         ctx.fill();
       }
+      // beam usage meter: fills while firing, red + full while venting
+      const bw3 = 64;
+      ctx.fillStyle = "rgba(110,231,255,0.25)";
+      ctx.fillRect(W / 2 - bw3 / 2, H - 26, bw3, 3);
+      ctx.fillStyle = beamOverheat ? "#ff6b5e" : "#6ee7ff";
+      ctx.fillRect(W / 2 - bw3 / 2, H - 26, bw3 * (beamOverheat ? 1 : clamp(beamHoldTime / BEAM_HOLD_LIMIT, 0, 1)), 3);
     } else {
       ctx.fillStyle = "rgba(110,231,255,0.25)";
       ctx.fillText("TRACTOR: no charges — shoot saucers for drops", W / 2, H - 46);
