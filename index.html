@@ -55,13 +55,13 @@ const FLUNG_UFO_TIME  = 2.5;   // seconds a slingshot saucer stays a projectile
 const INJECT_TIME     = 1.6;   // seconds the saucer takes to pump a rock full
 const UFO_INJECT_RANGE = 520;  // px — saucer will only inject rocks within this
 const ARMOR_HITS      = 2;     // extra hits an armored rock absorbs
-const G_CONST         = 2.5e6; // universal gravity — every mass tugs on every other
+const G_CONST         = 1.8e5; // universal gravity — every mass tugs on every other
 const G_SOFT          = 400;   // softening (20px)² so close passes don't spike
-const G_MAX           = 260;   // cap on combined ordinary-gravity acceleration
+const G_MAX           = 55;    // cap: a fraction of ship thrust (260) — escaping is always comfortable
 const GRAV_BULLET     = 24;    // shots are light: gravity hits them 24x harder
-const BH_G            = 2.0e6; // black hole pull strength
+const BH_G            = 9.0e6; // black hole pull — the real monster of the field
 const BH_SOFT         = 900;   // black hole softening
-const BH_MAX          = 700;   // cap on black hole acceleration
+const BH_MAX          = 2000;  // cap: far past ship thrust — up close, nothing escapes
 const BH_HORIZON      = 16;    // px — event horizon; anything touching is consumed
 const BH_VISUAL       = 30;    // px — accretion disk visual radius
 const BASE_HP         = 12;    // enemy base hull strength (scales with wave)
@@ -74,6 +74,9 @@ const MONSTER_HP      = 12;    // space monster strength
 const MONSTER_R       = 26;    // px — monster body radius
 const EGG_GROW_TIME   = 9;     // seconds for an egg to mature and hatch
 const LARVA_MAX       = 6;     // global cap on hatched larvae
+const NUKE_KILL_R     = 175;   // nuke: inside this, everything is vaporized — no chunks, no drops
+const NUKE_PUSH_R     = 430;   // nuke: out to here, everything is hurled outward and cracked
+const NUKE_MAX        = 3;     // most nukes you can carry
 
 /* ---------------- state ---------------- */
 let state = "playing"; // playing | over
@@ -90,6 +93,7 @@ let combo = 0, comboTime = 0;
 let shockwaves = [], popups = [];
 let nextId = 1;
 let tractorCharges = 0, beamHoldTime = 0, beamTarget = null, beamOverheat = false;
+let nukeCharges = 0, nukeFlash = 0; // tactical nuke stock + blast flash
 let blackHoles = [];
 let bases = [], minions = [], squadron = [];
 let monster = null, monsterTimer = 0;
@@ -162,7 +166,8 @@ const sfx = {
   eggLay()    { tone(240, 0.14, "sine", 0.09, 90); },
   hatch()     { tone(300, 0.12, "square", 0.08, 620); },
   bat()       { noise(0.16, 0.16, 900); tone(140, 0.18, "sawtooth", 0.1, 420); },
-  monsterHit(){ tone(90, 0.1, "square", 0.1, 60); }
+  monsterHit(){ tone(90, 0.1, "square", 0.1, 60); },
+  nuke()      { noise(1.2, 0.5, 380); tone(46, 1.1, "sawtooth", 0.22, 20); tone(1400, 0.45, "square", 0.06, 80); }
 };
 
 function startThrustNode() {
@@ -274,7 +279,12 @@ window.addEventListener("keydown", e => {
   initAudio();
   keys[e.code] = true;
   if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) e.preventDefault();
-  if ((e.code === "KeyP" || e.code === "Escape") && state === "playing") paused = !paused;
+  if (e.code === "KeyP" && state === "playing") paused = !paused;
+  if (e.code === "Escape" && state === "playing") {
+    if (paused) quitToMenu(); // ESC while paused: bail out to the title screen
+    else paused = true;       // first ESC pauses
+  }
+  if (e.code === "KeyQ" && !e.repeat && state === "playing" && !paused) detonateNuke();
   if (e.code === "KeyM") muted = !muted;
   if (state === "menu") {
     if (e.code === "Enter" || e.code === "Space") reset();
@@ -511,7 +521,8 @@ const POWERUP_INFO = {
   triple:  { color: "#ffd24d", rgb: "255,210,77", label: "3" },
   rapid:   { color: "#7dff6e", rgb: "125,255,110", label: "R" },
   tractor: { color: "#6ee7ff", rgb: "110,231,255", label: "T" },
-  heart:   { color: "#ff5d7a", rgb: "255,93,122", label: "+" }
+  heart:   { color: "#ff5d7a", rgb: "255,93,122", label: "+" },
+  nuke:    { color: "#ffe14d", rgb: "255,225,77", label: "N" }
 };
 
 function spawnPowerup(x, y, forcedType) {
@@ -526,6 +537,7 @@ function applyPowerup(type) {
   else if (type === "triple") tripleTime = TRIPLE_TIME;
   else if (type === "rapid") rapidTime = RAPID_TIME;
   else if (type === "heart") lives = Math.min(lives + 1, MAX_LIVES); // extra heart!
+  else if (type === "nuke") nukeCharges = Math.min(nukeCharges + 1, NUKE_MAX); // stock a bomb (Q detonates)
   else tractorCharges += TRACTOR_PER_DROP; // tractor: +3 slingshot uses
   sfx.powerup();
 }
@@ -645,6 +657,7 @@ function reset() {
   combo = 0; comboTime = 0;
   shockwaves = []; popups = [];
   beamTarget = null; tractorCharges = 0; beamHoldTime = 0; beamOverheat = false;
+  nukeCharges = 0; nukeFlash = 0;
   bases = []; minions = []; squadron = [];
   monster = null; monsterTimer = 0; eggs = []; larvae = [];
   score = 0; wave = 1; lives = 3;
@@ -665,6 +678,13 @@ function startRun(fromWave) {
 function toMenu() {
   reset();
   state = "menu";
+}
+
+// bail out of a live run: bank the progress you made, then back to the title screen
+function quitToMenu() {
+  if (state === "playing") { saveHigh(); saveBestWave(); }
+  paused = false;
+  toMenu();
 }
 
 /* ---------------- UFO ---------------- */
@@ -934,8 +954,143 @@ function destroyMonster() {
   applyShockwave(m.x, m.y, 300, 360);
   shake = Math.min(shake + 12, 16);
   sfx.explode(true);
-  if (Math.random() < 0.4) spawnPowerup(m.x, m.y, "heart"); // 40% heart, else random
-  else spawnPowerup(m.x, m.y);
+  spawnPowerup(m.x, m.y, "nuke"); // the monster always drops its bomb
+  if (Math.random() < 0.35) spawnPowerup(m.x + rand(-34, 34), m.y + rand(-34, 34), "heart"); // bonus heart
+}
+
+// tactical nuke: everything inside NUKE_KILL_R is vaporized (no chunks, no drops);
+// everything inside NUKE_PUSH_R is hurled outward, spun and cracked. Your ship and
+// your squadron are immune — it's your bomb.
+function detonateNuke() {
+  if (state !== "playing" || paused || nukeCharges <= 0) return;
+  nukeCharges--;
+  const cx = ship.x, cy = ship.y;
+  nukeFlash = 1;
+  shake = 16;
+  sfx.nuke();
+  popups.push({ x: cx, y: cy - 44, life: 1.6, text: "!! NUKE !!", color: "255,225,77" });
+  shockwaves.push({ x: cx, y: cy, r: 6, maxR: NUKE_KILL_R });
+  shockwaves.push({ x: cx, y: cy, r: 14, maxR: NUKE_PUSH_R });
+  burst(cx, cy, 64, "255,225,120", 520);
+  burst(cx, cy, 32, "255,150,70", 320);
+
+  // rocks: inner ring vaporizes, outer ring is shoved + cracked (may shatter)
+  for (let j = asteroids.length - 1; j >= 0; j--) {
+    const a = asteroids[j];
+    const dx = a.x - cx, dy = a.y - cy;
+    const d = Math.hypot(dx, dy) || 1;
+    if (d < NUKE_KILL_R) {
+      if (beamTarget === a) { beamTarget = null; beamHoldTime = 0; } // beam just dies, no charge lost
+      const pts = VALUE[a.size] * (a.gold ? 5 : 1);
+      score += pts;
+      popups.push({ x: a.x, y: a.y, life: 0.9, text: "+" + pts, color: "255,225,120" });
+      burst(a.x, a.y, 10 + a.size * 4, "255,235,160", 300);
+      asteroids.splice(j, 1);
+    } else if (d < NUKE_PUSH_R) {
+      const f = 560 * (1 - d / NUKE_PUSH_R) / a.mass;
+      a.vx += (dx / d) * f;
+      a.vy += (dy / d) * f;
+      a.spin = clamp(a.spin + rand(-2.2, 2.2), -MAX_SPIN, MAX_SPIN);
+      a.glow = 1;
+      a.hits--;
+      if (a.hits <= 0) destroyAsteroid(j, dx / d, dy / d);
+    }
+  }
+  if (asteroids.length === 0 && state === "playing") { wave++; spawnWave(); } // don't stall the wave
+
+  // saucers
+  if (ufo) {
+    const dx = ufo.x - cx, dy = ufo.y - cy;
+    const d = Math.hypot(dx, dy) || 1;
+    if (d < NUKE_KILL_R + ufo.r) destroyUfo();
+    else if (d < NUKE_PUSH_R) {
+      const f = 420 * (1 - d / NUKE_PUSH_R);
+      ufo.vx += (dx / d) * f;
+      ufo.vy += (dy / d) * f;
+      ufo.health--;
+      if (ufo.health <= 0) destroyUfo();
+    }
+  }
+
+  // bases
+  for (let j = bases.length - 1; j >= 0; j--) {
+    const b = bases[j];
+    const d = Math.hypot(b.x - cx, b.y - cy);
+    if (d < NUKE_KILL_R + b.r) destroyBase(j);
+    else if (d < NUKE_PUSH_R) { b.health -= 2; b.flash = 1; }
+  }
+
+  // drones
+  for (let j = minions.length - 1; j >= 0; j--) {
+    const m = minions[j];
+    const dx = m.x - cx, dy = m.y - cy;
+    const d = Math.hypot(dx, dy) || 1;
+    if (d < NUKE_KILL_R) {
+      burst(m.x, m.y, 12, "140,255,150", 220);
+      score += 50;
+      minions.splice(j, 1);
+    } else if (d < NUKE_PUSH_R) {
+      const f = 320 * (1 - d / NUKE_PUSH_R);
+      m.vx += (dx / d) * f;
+      m.vy += (dy / d) * f;
+    }
+  }
+
+  // the monster
+  if (monster) {
+    const dx = monster.x - cx, dy = monster.y - cy;
+    const d = Math.hypot(dx, dy) || 1;
+    if (d - monster.r < NUKE_KILL_R) destroyMonster(); // it drops another bomb — fair trade
+    else if (d - monster.r < NUKE_PUSH_R) {
+      monster.health -= 3;
+      monster.flash = 1;
+      const f = 260 * (1 - d / NUKE_PUSH_R);
+      monster.vx += (dx / d) * f;
+      monster.vy += (dy / d) * f;
+      if (monster.health <= 0) destroyMonster();
+    }
+  }
+
+  // eggs & larvae
+  for (let j = eggs.length - 1; j >= 0; j--) {
+    const ep = eggPos(eggs[j]);
+    if (Math.hypot(ep.x - cx, ep.y - cy) < NUKE_KILL_R) {
+      burst(ep.x, ep.y, 8, "190,255,170", 200);
+      score += 25;
+      eggs.splice(j, 1);
+    }
+  }
+  for (let j = larvae.length - 1; j >= 0; j--) {
+    const l = larvae[j];
+    const dx = l.x - cx, dy = l.y - cy;
+    const d = Math.hypot(dx, dy) || 1;
+    if (d < NUKE_KILL_R) {
+      burst(l.x, l.y, 10, "190,255,170", 220);
+      score += 75;
+      larvae.splice(j, 1);
+    } else if (d < NUKE_PUSH_R) {
+      const f = 300 * (1 - d / NUKE_PUSH_R);
+      l.vx += (dx / d) * f;
+      l.vy += (dy / d) * f;
+    }
+  }
+
+  // hostile fire in the blast is cooked off
+  for (let i = ufoBullets.length - 1; i >= 0; i--) {
+    const b = ufoBullets[i];
+    if (Math.hypot(b.x - cx, b.y - cy) < NUKE_KILL_R) ufoBullets.splice(i, 1);
+  }
+
+  // your wingmen get tossed by the shock, unharmed (your bomb, your squadron)
+  for (const w of squadron) {
+    const dx = w.x - cx, dy = w.y - cy;
+    const d = Math.hypot(dx, dy) || 1;
+    if (d < NUKE_PUSH_R) {
+      const f = 280 * (1 - d / NUKE_PUSH_R);
+      w.vx += (dx / d) * f;
+      w.vy += (dy / d) * f;
+    }
+  }
 }
 
 function updateMonster(dt) {
@@ -2154,6 +2309,7 @@ function update(dt) {
   }
   if (messageTime > 0) messageTime -= dt;
   shake = Math.max(0, shake - 30 * dt);
+  nukeFlash = Math.max(0, nukeFlash - dt * 1.3);
 }
 
 /* ---------------- draw ---------------- */
@@ -2498,7 +2654,19 @@ function drawPowerup(p) {
   ctx.stroke();
   ctx.rotate(-p.angle);
   ctx.shadowBlur = 0;
-  if (p.type !== "heart") { // hearts speak for themselves
+  if (p.type === "nuke") {
+    // trefoil instead of a letter — reads as "nuke" at a glance
+    ctx.fillStyle = info.color;
+    ctx.beginPath(); ctx.arc(0, 0, 2.4, 0, TAU); ctx.fill();
+    for (let k = 0; k < 3; k++) {
+      const a0 = k * (TAU / 3) - Math.PI / 2 - 0.52;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, 8.6, a0, a0 + 1.04);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else if (p.type !== "heart") { // hearts speak for themselves
     ctx.fillStyle = info.color;
     ctx.font = "bold 12px 'Courier New', monospace";
     ctx.textAlign = "center";
@@ -2822,6 +2990,14 @@ function drawHud() {
     }
   }
 
+  // nuke stock (center, above the tractor readout)
+  if (nukeCharges > 0) {
+    ctx.textAlign = "center";
+    ctx.font = "12px 'Courier New', monospace";
+    ctx.fillStyle = "#ffe14d";
+    ctx.fillText("NUKE (Q) x" + nukeCharges, W / 2, H - 70);
+  }
+
   // squadron status (bottom right)
   if (squadron.length > 0) {
     ctx.textAlign = "right";
@@ -2841,7 +3017,7 @@ function drawHud() {
   ctx.fillStyle = "rgba(160,190,220,0.45)";
   ctx.font = "14px 'Courier New', monospace";
   ctx.textAlign = "center";
-  ctx.fillText("\u2190/\u2192 or A/D rotate  ·  \u2191 or W thrust  ·  SPACE fire  ·  E tractor beam  ·  P pause  ·  M mute", W / 2, H - 14);
+  ctx.fillText("\u2190/\u2192 or A/D rotate  ·  \u2191 or W thrust  ·  SPACE fire  ·  E tractor beam  ·  Q nuke  ·  P pause  ·  ESC menu  ·  M mute", W / 2, H - 14);
 }
 
 function drawMenu() {
@@ -2868,7 +3044,7 @@ function drawMenu() {
   }
   ctx.font = "14px 'Courier New', monospace";
   ctx.fillStyle = "rgba(159,208,255,0.7)";
-  ctx.fillText("arrows/WASD fly · SPACE fire · E tractor beam · P pause · M mute", W / 2, H * 0.78);
+  ctx.fillText("arrows/WASD fly · SPACE fire · E tractor beam · Q nuke · P pause · M mute", W / 2, H * 0.78);
 }
 
 function draw() {
@@ -2959,6 +3135,12 @@ function draw() {
   if (state !== "menu") drawHud();
   else drawMenu();
 
+  // nuke blast flash — whites out the screen, fades fast
+  if (nukeFlash > 0) {
+    ctx.fillStyle = "rgba(255,244,200," + (nukeFlash * 0.9).toFixed(3) + ")";
+    ctx.fillRect(0, 0, W, H);
+  }
+
   // wave announcement
   if (messageTime > 0 && state === "playing") {
     ctx.globalAlpha = clamp(messageTime, 0, 1);
@@ -2977,7 +3159,7 @@ function draw() {
     ctx.textAlign = "center";
     ctx.fillText("PAUSED", W / 2, H / 2 - 8);
     ctx.font = "16px 'Courier New', monospace";
-    ctx.fillText("press P to resume", W / 2, H / 2 + 26);
+    ctx.fillText("P resume  ·  ESC quit to menu", W / 2, H / 2 + 26);
   }
 
   if (state === "over") {
