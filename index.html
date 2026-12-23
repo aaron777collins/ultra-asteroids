@@ -63,6 +63,11 @@ const BH_SOFT         = 900;   // black hole softening
 const BH_MAX          = 700;   // cap on black hole acceleration
 const BH_HORIZON      = 16;    // px — event horizon; anything touching is consumed
 const BH_VISUAL       = 30;    // px — accretion disk visual radius
+const BASE_HP         = 12;    // enemy base hull strength (scales with wave)
+const BASE_R          = 46;    // px — enemy base hull radius
+const MINION_MAX      = 4;     // global cap on spawned drones
+const SQUAD_SIZE      = 3;     // wingmen granted per base kill
+const WING_FIRE_CD    = 0.45;  // seconds between wingman shots
 
 /* ---------------- state ---------------- */
 let state = "playing"; // playing | over
@@ -80,6 +85,7 @@ let shockwaves = [], popups = [];
 let nextId = 1;
 let tractorCharges = 0, beamHoldTime = 0, beamTarget = null;
 let blackHoles = [];
+let bases = [], minions = [], squadron = [];
 
 /* ---------------- audio (synthesized, no files needed) ---------------- */
 let audioCtx = null;
@@ -137,7 +143,11 @@ const sfx = {
   inject()    { tone(160, 1.4, "sawtooth", 0.06, 640); }, // rising charge while pumping
   injectDone(){ tone(95, 0.24, "square", 0.14, 50); noise(0.18, 0.16, 480); },
   bhSpawn()   { tone(70, 0.7, "sine", 0.12, 28); noise(0.5, 0.08, 220); },
-  bhEat()     { tone(320, 0.16, "sine", 0.07, 55); }
+  bhEat()     { tone(320, 0.16, "sine", 0.07, 55); },
+  baseSpawn() { tone(120, 0.5, "sawtooth", 0.1, 60); noise(0.4, 0.08, 300); },
+  surge()     { tone(80, 0.9, "sine", 0.12, 240); },
+  squadronIn(){ tone(440, 0.1, "square", 0.1); setTimeout(() => tone(660, 0.1, "square", 0.1), 100); setTimeout(() => tone(880, 0.16, "square", 0.1), 200); },
+  wingShot()  { tone(950, 0.05, "square", 0.035, 600); }
 };
 
 function startThrustNode() {
@@ -335,6 +345,8 @@ function spawnWave() {
     blackHoles.push({ x, y, t: rand(0, TAU) });
     sfx.bhSpawn();
   }
+  // enemy bases hunt you from wave 2 onward
+  if (wave >= 2) spawnBase();
   message = "WAVE " + wave;
   messageTime = 2.2;
 }
@@ -524,6 +536,7 @@ function killShip() {
   applyShockwave(ship.x, ship.y, 260, 300);
   combo = 0; comboTime = 0; // dying breaks your combo
   beamTarget = null;
+  // your squadron survives your death — it fights on (only a new game clears it)
   if (ufo) { ufo.beamMode = null; ufo.beamTimer = rand(8, 12); } // capture ends with your death
   lives--;
   if (lives <= 0) {
@@ -549,6 +562,7 @@ function reset() {
   combo = 0; comboTime = 0;
   shockwaves = []; popups = [];
   beamTarget = null; tractorCharges = 0; beamHoldTime = 0;
+  bases = []; minions = []; squadron = [];
   score = 0; wave = 1; lives = 3;
   paused = false;
   state = "playing";
@@ -571,6 +585,196 @@ function spawnUfo() {
     t: 0
   };
   sfx.ufoSpawn();
+}
+
+/* ---------------- enemy bases, drones & squadron ---------------- */
+function spawnBase() {
+  const fromLeft = Math.random() < 0.5;
+  bases.push({
+    x: fromLeft ? -60 : W + 60,
+    y: rand(H * 0.2, H * 0.8),
+    vx: fromLeft ? rand(26, 40) : -rand(26, 40),
+    health: BASE_HP + wave, maxHealth: BASE_HP + wave,
+    r: BASE_R, t: rand(0, TAU), flash: 0,
+    turretTimers: [rand(0.8, 1.6), rand(1.4, 2.2), rand(2.0, 2.8)],
+    spawnTimer: rand(3, 5),
+    surgeTimer: rand(7, 10), surgeTime: 0
+  });
+  sfx.baseSpawn();
+}
+
+function turretPos(b, k) {
+  const offs = [[-b.r * 0.55, -b.r * 0.45], [0, b.r * 0.5], [b.r * 0.55, -b.r * 0.45]];
+  return { x: b.x + offs[k][0], y: b.y + offs[k][1] };
+}
+
+function spawnMinion(x, y) {
+  if (minions.length >= MINION_MAX) return;
+  const ang = rand(0, TAU);
+  minions.push({
+    x, y, vx: Math.cos(ang) * 60, vy: Math.sin(ang) * 60,
+    health: 1, r: 10, fireTimer: rand(0.8, 1.6), t: rand(0, TAU)
+  });
+  burst(x, y, 6, "140,255,150", 120);
+}
+
+function destroyBase(j) {
+  const b = bases[j];
+  bases.splice(j, 1);
+  score += 500;
+  popups.push({ x: b.x, y: b.y - b.r, life: 1.4, text: "+500 BASE DOWN", color: "255,170,90" });
+  burst(b.x, b.y, 40, "255,150,80", 300);
+  shockwaves.push({ x: b.x, y: b.y, r: 10, maxR: 280 });
+  applyShockwave(b.x, b.y, 280, 340);
+  shake = Math.min(shake + 10, 16);
+  sfx.explode(true);
+  spawnPowerup(b.x - 24, b.y);
+  spawnPowerup(b.x + 24, b.y);
+  grantSquadron(); // kill the base, earn wingmen
+}
+
+function grantSquadron() {
+  let added = false;
+  while (squadron.length < SQUAD_SIZE) {
+    let slot = 0;
+    while (squadron.some(w => w.slot === slot)) slot++; // don't reuse a dead wingman's slot
+    squadron.push({
+      x: ship.x + rand(-50, 50), y: ship.y + rand(-50, 50),
+      vx: ship.vx, vy: ship.vy, angle: ship.angle,
+      fireCd: rand(0.3, 0.8), t: rand(0, TAU), slot
+    });
+    added = true;
+  }
+  if (added) {
+    burst(ship.x, ship.y, 16, "125,250,255", 200);
+    popups.push({ x: ship.x, y: ship.y - 30, life: 1.4, text: "SQUADRON ONLINE", color: "125,250,255" });
+    sfx.squadronIn();
+  }
+}
+
+function nearestHostile(x, y, range) {
+  let best = null, bestD = range;
+  if (ufo) { const d = Math.hypot(ufo.x - x, ufo.y - y); if (d < bestD) { bestD = d; best = ufo; } }
+  for (const m of minions) { const d = Math.hypot(m.x - x, m.y - y); if (d < bestD) { bestD = d; best = m; } }
+  for (const b of bases) { const d = Math.hypot(b.x - x, b.y - y); if (d < bestD) { bestD = d; best = b; } }
+  return best;
+}
+
+function updateBases(dt) {
+  for (let i = bases.length - 1; i >= 0; i--) {
+    const b = bases[i];
+    b.t += dt;
+    b.flash = Math.max(0, b.flash - dt * 3);
+    b.x += b.vx * dt;
+    b.y += Math.sin(b.t * 0.7) * 16 * dt;
+    if ((b.vx > 0 && b.x > W + 80) || (b.vx < 0 && b.x < -80)) { bases.splice(i, 1); continue; }
+    if (state !== "playing") continue;
+
+    // special: gravity surge — hauls the ship and rocks toward the hull
+    if (b.surgeTime > 0) {
+      b.surgeTime -= dt;
+      const surgePull = (o) => {
+        const dx = b.x - o.x, dy = b.y - o.y;
+        const d = Math.hypot(dx, dy) || 1;
+        if (d < 430) {
+          const f = 40 + 150 * (1 - d / 430);
+          o.vx += (dx / d) * f * dt;
+          o.vy += (dy / d) * f * dt;
+        }
+      };
+      surgePull(ship);
+      for (const a of asteroids) surgePull(a);
+      if (b.surgeTime <= 0) b.surgeTimer = rand(8, 12);
+      continue; // turrets and hatch rest while surging
+    }
+    b.surgeTimer -= dt;
+    if (b.surgeTimer <= 0) { b.surgeTime = 1.3; sfx.surge(); continue; }
+
+    // turrets track and fire at the ship
+    for (let k = 0; k < 3; k++) {
+      b.turretTimers[k] -= dt;
+      if (b.turretTimers[k] <= 0) {
+        b.turretTimers[k] = rand(1.6, 2.6);
+        const tp = turretPos(b, k);
+        const ang = Math.atan2(ship.y - tp.y, ship.x - tp.x) + rand(-0.1, 0.1);
+        ufoBullets.push({ x: tp.x, y: tp.y, vx: Math.cos(ang) * 340, vy: Math.sin(ang) * 340, life: 3 });
+        sfx.ufoFire();
+      }
+    }
+    // hatch spawns pursuit drones
+    b.spawnTimer -= dt;
+    if (b.spawnTimer <= 0) {
+      b.spawnTimer = rand(5, 7.5);
+      spawnMinion(b.x + rand(-30, 30), b.y + rand(-24, 24));
+    }
+  }
+}
+
+function updateMinions(dt) {
+  for (const m of minions) {
+    m.t += dt;
+    if (state !== "playing") continue;
+    // drift toward the ship with a strafing wobble
+    const dx = ship.x - m.x, dy = ship.y - m.y;
+    const d = Math.hypot(dx, dy) || 1;
+    m.vx += ((dx / d) * 95 - m.vx) * Math.min(1, 1.2 * dt);
+    m.vy += ((dy / d) * 95 - m.vy) * Math.min(1, 1.2 * dt);
+    m.x += (m.vx + Math.cos(m.t * 3) * 26) * dt;
+    m.y += (m.vy + Math.sin(m.t * 3) * 26) * dt;
+    wrap(m);
+    m.fireTimer -= dt;
+    if (m.fireTimer <= 0 && d < 520) {
+      m.fireTimer = rand(1.3, 2.1);
+      const ang = Math.atan2(dy, dx) + rand(-0.12, 0.12);
+      ufoBullets.push({ x: m.x, y: m.y, vx: Math.cos(ang) * 300, vy: Math.sin(ang) * 300, life: 2.5 });
+      sfx.ufoFire();
+    }
+  }
+}
+
+function updateSquadron(dt) {
+  if (state !== "playing") return; // wingmen persist through deaths; they only stand down when the game ends
+  for (const w of squadron) {
+    w.t += dt;
+    // hold a formation slot behind and beside the ship
+    const back = 46 + w.slot * 26;
+    const side = (w.slot - 1) * 52;
+    const tx = ship.x - Math.cos(ship.angle) * back - Math.sin(ship.angle) * side;
+    const ty = ship.y - Math.sin(ship.angle) * back + Math.cos(ship.angle) * side;
+    w.vx += (tx - w.x) * 2.2 * dt;
+    w.vy += (ty - w.y) * 2.2 * dt;
+    const fr = Math.exp(-1.6 * dt);
+    w.vx *= fr; w.vy *= fr;
+    const sp = Math.hypot(w.vx, w.vy);
+    if (sp > 460) { w.vx *= 460 / sp; w.vy *= 460 / sp; }
+    w.x += w.vx * dt; w.y += w.vy * dt;
+    wrap(w);
+    // engage the nearest hostile
+    const target = nearestHostile(w.x, w.y, 520);
+    if (target) {
+      const ta = Math.atan2(target.y - w.y, target.x - w.x);
+      w.angle = ta;
+      w.fireCd -= dt;
+      if (w.fireCd <= 0) {
+        w.fireCd = WING_FIRE_CD + rand(0, 0.15);
+        bullets.push({
+          x: w.x + Math.cos(ta) * 10, y: w.y + Math.sin(ta) * 10,
+          vx: Math.cos(ta) * 540 + w.vx * 0.4, vy: Math.sin(ta) * 540 + w.vy * 0.4,
+          life: 1.3, col: "125,250,255"
+        });
+        sfx.wingShot();
+      }
+    } else {
+      w.angle = ship.angle;
+    }
+    if (Math.random() < 0.3) { // engine glow
+      particles.push({
+        x: w.x - Math.cos(w.angle) * 8, y: w.y - Math.sin(w.angle) * 8,
+        vx: -w.vx * 0.2 + rand(-10, 10), vy: -w.vy * 0.2 + rand(-10, 10),
+        life: rand(0.1, 0.25), max: 0.25, color: "125,250,255"
+      });
+    }
+  }
 }
 
 /* ---------------- update ---------------- */
@@ -597,6 +801,12 @@ function applyGravity(dt) {
       const dx = ship.x - b.x, dy = ship.y - b.y;
       const d2 = dx * dx + dy * dy + G_SOFT;
       const f = G_CONST * 1.5 / (d2 * Math.sqrt(d2));
+      ax += dx * f; ay += dy * f;
+    }
+    for (const bs of bases) { // enemy bases are huge
+      const dx = bs.x - b.x, dy = bs.y - b.y;
+      const d2 = dx * dx + dy * dy + G_SOFT;
+      const f = G_CONST * 8 / (d2 * Math.sqrt(d2));
       ax += dx * f; ay += dy * f;
     }
     const mag = Math.hypot(ax, ay);
@@ -887,6 +1097,33 @@ function update(dt) {
         }
       }
     }
+    // slingshot rocks also wreck bases and drones
+    for (let j = bases.length - 1; j >= 0; j--) {
+      const bs = bases[j];
+      const dx = bs.x - a.x, dy = bs.y - a.y;
+      const rr = bs.r * 0.85 + a.r;
+      if (dx * dx + dy * dy < rr * rr) {
+        bs.health -= 3; bs.flash = 1;
+        a.vx *= 0.4; a.vy *= 0.4;
+        burst((a.x + bs.x) / 2, (a.y + bs.y) / 2, 12, "255,170,90", 220);
+        shake = Math.min(shake + 5, 12);
+        sfx.smash();
+        if (bs.health <= 0) destroyBase(j);
+        break;
+      }
+    }
+    for (let j = minions.length - 1; j >= 0; j--) {
+      const m = minions[j];
+      const dx = m.x - a.x, dy = m.y - a.y;
+      const rr = m.r + a.r;
+      if (dx * dx + dy * dy < rr * rr) {
+        burst(m.x, m.y, 10, "140,255,150", 170);
+        minions.splice(j, 1);
+        a.vx *= 0.7; a.vy *= 0.7;
+        sfx.smash();
+        break;
+      }
+    }
   }
 
   // bullet vs asteroid: push, spin, flash red
@@ -1081,6 +1318,11 @@ function update(dt) {
     if (ufoTimer <= 0) { spawnUfo(); ufoTimer = rand(12, 20); }
   }
 
+  // enemy bases, pursuit drones, and your squadron
+  updateBases(dt);
+  updateMinions(dt);
+  updateSquadron(dt);
+
   // UFO bullets vs ship
   for (let i = ufoBullets.length - 1; i >= 0; i--) {
     const b = ufoBullets[i];
@@ -1094,6 +1336,20 @@ function update(dt) {
         ufoBullets.splice(i, 1);
         if (shieldTime > 0) { sfx.shieldHit(); burst(b.x, b.y, 6, "77,210,255", 140); }
         else { killShip(); break; }
+      }
+    }
+    // wingmen can intercept enemy fire
+    if (state === "playing") {
+      for (let s = squadron.length - 1; s >= 0; s--) {
+        const w = squadron[s];
+        const dx = b.x - w.x, dy = b.y - w.y;
+        if (dx * dx + dy * dy < 144) {
+          squadron.splice(s, 1);
+          burst(w.x, w.y, 12, "125,250,255", 180);
+          sfx.shieldHit();
+          ufoBullets.splice(i, 1);
+          break;
+        }
       }
     }
   }
@@ -1122,6 +1378,41 @@ function update(dt) {
     }
   }
 
+  // bullets vs enemy bases and drones (yours AND your squadron's)
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i];
+    let hit = false;
+    for (let j = bases.length - 1; j >= 0; j--) {
+      const bs = bases[j];
+      const dx = b.x - bs.x, dy = b.y - bs.y;
+      if (dx * dx + dy * dy < bs.r * bs.r) {
+        bs.health--;
+        bs.flash = 1;
+        burst(b.x, b.y, 6, "255,150,90", 150);
+        sfx.ufoHit();
+        if (bs.health <= 0) destroyBase(j);
+        hit = true;
+        break;
+      }
+    }
+    if (!hit) {
+      for (let j = minions.length - 1; j >= 0; j--) {
+        const m = minions[j];
+        const dx = b.x - m.x, dy = b.y - m.y;
+        if (dx * dx + dy * dy < (m.r + 3) * (m.r + 3)) {
+          burst(m.x, m.y, 10, "140,255,150", 170);
+          sfx.explode(false);
+          score += 50;
+          popups.push({ x: m.x, y: m.y - 12, life: 0.8, text: "+50", color: "140,255,150" });
+          minions.splice(j, 1);
+          hit = true;
+          break;
+        }
+      }
+    }
+    if (hit) bullets.splice(i, 1);
+  }
+
   // ship vs asteroid (shield rams rocks apart instead of dying)
   if (state === "playing" && ship.inv <= 0) {
     for (let j = asteroids.length - 1; j >= 0; j--) {
@@ -1138,6 +1429,36 @@ function update(dt) {
         } else {
           killShip();
         }
+        break;
+      }
+    }
+  }
+
+  // ship vs enemy bases and drones
+  if (state === "playing" && ship.inv <= 0) {
+    for (let j = bases.length - 1; j >= 0; j--) {
+      const b = bases[j];
+      const dx = ship.x - b.x, dy = ship.y - b.y;
+      const rr = b.r * 0.85 + ship.r * 0.8;
+      if (dx * dx + dy * dy < rr * rr) {
+        if (shieldTime > 0) {
+          sfx.shieldHit();
+          b.health -= 3; b.flash = 1;
+          if (b.health <= 0) destroyBase(j);
+        } else {
+          killShip(); // the base goes down with you
+        }
+        break;
+      }
+    }
+    for (let j = minions.length - 1; j >= 0; j--) {
+      const m = minions[j];
+      const dx = ship.x - m.x, dy = ship.y - m.y;
+      const rr = m.r + ship.r * 0.8;
+      if (dx * dx + dy * dy < rr * rr) {
+        minions.splice(j, 1);
+        burst(m.x, m.y, 10, "140,255,150", 170);
+        if (shieldTime > 0) { sfx.shieldHit(); } else { killShip(); }
         break;
       }
     }
@@ -1288,6 +1609,102 @@ function drawBlackHole(bh) {
   ctx.lineWidth = 1.5;
   ctx.shadowColor = "rgba(170,110,255,0.9)";
   ctx.shadowBlur = 12;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawBase(b) {
+  ctx.save();
+  ctx.translate(b.x, b.y);
+  // hull
+  ctx.shadowColor = b.flash > 0 ? "rgba(255,255,255,0.9)" : "rgba(255,90,60,0.55)";
+  ctx.shadowBlur = 16;
+  ctx.beginPath();
+  ctx.moveTo(-b.r, 0);
+  ctx.lineTo(-b.r * 0.55, -b.r * 0.52);
+  ctx.lineTo(b.r * 0.55, -b.r * 0.52);
+  ctx.lineTo(b.r, 0);
+  ctx.lineTo(b.r * 0.55, b.r * 0.52);
+  ctx.lineTo(-b.r * 0.55, b.r * 0.52);
+  ctx.closePath();
+  ctx.fillStyle = b.flash > 0.3 ? "rgba(255,220,200,0.5)" : "rgba(95,38,42,0.55)";
+  ctx.fill();
+  ctx.strokeStyle = b.flash > 0 ? `rgba(255,${Math.round(140 + b.flash * 100)},110,0.95)` : "rgba(255,110,80,0.85)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  // pulsing core
+  const pulse = 0.6 + 0.4 * Math.sin(b.t * 4);
+  ctx.beginPath();
+  ctx.arc(0, 0, 8 + pulse * 3, 0, TAU);
+  ctx.fillStyle = b.surgeTime > 0 ? `rgba(170,110,255,${(0.5 + 0.4 * pulse).toFixed(3)})` : `rgba(255,120,70,${(0.35 + 0.3 * pulse).toFixed(3)})`;
+  ctx.fill();
+  // turrets track the ship
+  ctx.shadowBlur = 0;
+  for (let k = 0; k < 3; k++) {
+    const tp = turretPos(b, k);
+    const lx = tp.x - b.x, ly = tp.y - b.y;
+    ctx.beginPath(); ctx.arc(lx, ly, 6, 0, TAU);
+    ctx.fillStyle = "rgba(55,28,32,0.95)"; ctx.fill();
+    ctx.strokeStyle = "rgba(255,130,90,0.8)"; ctx.lineWidth = 1.5; ctx.stroke();
+    if (state === "playing") {
+      const ang = Math.atan2(ship.y - tp.y, ship.x - tp.x);
+      ctx.beginPath();
+      ctx.moveTo(lx + Math.cos(ang) * 5, ly + Math.sin(ang) * 5);
+      ctx.lineTo(lx + Math.cos(ang) * 12, ly + Math.sin(ang) * 12);
+      ctx.strokeStyle = "rgba(255,160,110,0.9)"; ctx.lineWidth = 2.5; ctx.stroke();
+    }
+  }
+  // gravity surge warning
+  if (b.surgeTime > 0) {
+    const prog = 1 - b.surgeTime / 1.3;
+    ctx.strokeStyle = `rgba(170,110,255,${(0.75 * (1 - prog * 0.6)).toFixed(3)})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 0, b.r + 14 + prog * 380, 0, TAU); ctx.stroke();
+    ctx.fillStyle = "rgba(200,150,255,0.95)";
+    ctx.font = "700 12px 'Courier New', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("GRAVITY SURGE", 0, -b.r - 22);
+  }
+  // hp bar
+  const bw = b.r * 1.7;
+  ctx.strokeStyle = "rgba(255,120,90,0.7)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(-bw / 2, -b.r - 14, bw, 5);
+  ctx.fillStyle = "rgba(255,120,90,0.85)";
+  ctx.fillRect(-bw / 2, -b.r - 14, bw * clamp(b.health / b.maxHealth, 0, 1), 5);
+  ctx.restore();
+}
+
+function drawMinion(m) {
+  ctx.save();
+  ctx.translate(m.x, m.y);
+  ctx.rotate(m.t * 2.2);
+  ctx.shadowColor = "rgba(140,255,150,0.8)";
+  ctx.shadowBlur = 10;
+  ctx.beginPath();
+  ctx.moveTo(0, -m.r); ctx.lineTo(m.r, 0); ctx.lineTo(0, m.r); ctx.lineTo(-m.r, 0);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(38,78,44,0.65)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(140,255,150,0.9)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawWingman(w) {
+  ctx.save();
+  ctx.translate(w.x, w.y);
+  ctx.rotate(w.angle);
+  ctx.shadowColor = "rgba(125,250,255,0.8)";
+  ctx.shadowBlur = 10;
+  ctx.beginPath();
+  ctx.moveTo(10, 0); ctx.lineTo(-7, 6); ctx.lineTo(-4, 0); ctx.lineTo(-7, -6);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(28,66,76,0.75)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(125,250,255,0.95)";
+  ctx.lineWidth = 1.5;
   ctx.stroke();
   ctx.restore();
 }
@@ -1620,6 +2037,21 @@ function drawHud() {
     }
   }
 
+  // squadron status (bottom right)
+  if (squadron.length > 0) {
+    ctx.textAlign = "right";
+    ctx.font = "12px 'Courier New', monospace";
+    ctx.fillStyle = "#7dfaff";
+    ctx.fillText("SQUADRON", W - 16, H - 46);
+    for (let i = 0; i < squadron.length; i++) {
+      const px3 = W - 22 - i * 16, py3 = H - 33;
+      ctx.beginPath();
+      ctx.moveTo(px3 + 5, py3); ctx.lineTo(px3 - 4, py3 + 4); ctx.lineTo(px3 - 4, py3 - 4);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
   // controls hint
   ctx.fillStyle = "rgba(160,190,220,0.45)";
   ctx.font = "14px 'Courier New', monospace";
@@ -1647,6 +2079,9 @@ function draw() {
   for (const a of asteroids) drawAsteroid(a);
   for (const bh of blackHoles) drawBlackHole(bh);
   drawUfo();
+  for (const b of bases) drawBase(b);
+  for (const m of minions) drawMinion(m);
+  for (const w of squadron) drawWingman(w);
 
   // UFO bullets
   ctx.shadowColor = "rgba(120,255,150,0.9)";
@@ -1658,10 +2093,10 @@ function draw() {
     ctx.fill();
   }
 
-  // player bullets
-  ctx.shadowColor = "rgba(255,190,80,0.9)";
-  ctx.fillStyle = "#ffd77a";
+  // player + squadron bullets
   for (const b of bullets) {
+    if (b.col) { ctx.shadowColor = `rgba(${b.col},0.9)`; ctx.fillStyle = `rgb(${b.col})`; }
+    else { ctx.shadowColor = "rgba(255,190,80,0.9)"; ctx.fillStyle = "#ffd77a"; }
     ctx.beginPath();
     ctx.arc(b.x, b.y, 2.4, 0, TAU);
     ctx.fill();
