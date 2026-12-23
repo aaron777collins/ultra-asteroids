@@ -155,6 +155,7 @@ const sfx = {
   surge()     { tone(80, 0.9, "sine", 0.12, 240); },
   squadronIn(){ tone(440, 0.1, "square", 0.1); setTimeout(() => tone(660, 0.1, "square", 0.1), 100); setTimeout(() => tone(880, 0.16, "square", 0.1), 200); },
   wingShot()  { tone(950, 0.05, "square", 0.035, 600); },
+  wingDown()  { tone(660, 0.2, "square", 0.09, 110); noise(0.16, 0.11, 900); },
   beamCut()   { tone(420, 0.22, "sine", 0.09, 90); },
   monsterSpawn(){ tone(55, 1.0, "sawtooth", 0.13, 110); noise(0.7, 0.1, 260); },
   eggLay()    { tone(240, 0.14, "sine", 0.09, 90); },
@@ -857,8 +858,16 @@ function updateSquadron(dt) {
     if (sp > 460) { w.vx *= 460 / sp; w.vy *= 460 / sp; }
     w.x += w.vx * dt; w.y += w.vy * dt;
     wrap(w);
-    // engage the nearest hostile
-    const target = nearestHostile(w.x, w.y, 520);
+    // engage the nearest hostile; with nothing hostile around, pick off rocks
+    let target = nearestHostile(w.x, w.y, 520);
+    if (!target) {
+      let bestD = 440;
+      for (const a of asteroids) {
+        if (a.fling > 0 || a === beamTarget) continue; // your slingshot toys and held rocks are off-limits
+        const d = Math.hypot(a.x - w.x, a.y - w.y) - a.r;
+        if (d < bestD) { bestD = d; target = a; }
+      }
+    }
     if (target) {
       const ta = Math.atan2(target.y - w.y, target.x - w.x);
       w.angle = ta;
@@ -1129,6 +1138,15 @@ function updateBlackHoles(dt) {
     // consume power-ups
     for (let i = powerups.length - 1; i >= 0; i--) {
       if (Math.hypot(powerups[i].x - bh.x, powerups[i].y - bh.y) < BH_HORIZON) powerups.splice(i, 1);
+    }
+    // your wingmen are not safe either
+    for (let s = squadron.length - 1; s >= 0; s--) {
+      const w = squadron[s];
+      if (Math.hypot(w.x - bh.x, w.y - bh.y) < BH_HORIZON + 6) {
+        squadron.splice(s, 1);
+        burst(w.x, w.y, 12, "170,110,255", 180);
+        sfx.bhEat();
+      }
     }
     // the saucer is no match for it
     if (ufo && Math.hypot(ufo.x - bh.x, ufo.y - bh.y) < BH_HORIZON + ufo.r) {
@@ -1873,6 +1891,73 @@ function update(dt) {
       shake = Math.min(shake + 6, 12);
       ufo = null;
       ufoTimer = rand(10, 16);
+    }
+  }
+
+  // wingmen are vulnerable too: everything that kills you kills them
+  // (enemy fire already intercepts on them — see the ufoBullets loop)
+  if (state === "playing") {
+    for (let s = squadron.length - 1; s >= 0; s--) {
+      const w = squadron[s];
+      let dead = false;
+      // rocks crush them (slingshot toys and held rocks phase through, like they phase through you)
+      for (let j = asteroids.length - 1; j >= 0; j--) {
+        const a = asteroids[j];
+        if (a.fling > 0 || a === beamTarget) continue;
+        const dx = w.x - a.x, dy = w.y - a.y;
+        const rr = a.r + 6;
+        if (dx * dx + dy * dy < rr * rr) { dead = true; break; }
+      }
+      // drones and larvae go down with them
+      if (!dead) {
+        for (let j = minions.length - 1; j >= 0; j--) {
+          const m = minions[j];
+          const dx = w.x - m.x, dy = w.y - m.y;
+          const rr = m.r + 6;
+          if (dx * dx + dy * dy < rr * rr) {
+            minions.splice(j, 1);
+            burst(m.x, m.y, 10, "140,255,150", 170);
+            dead = true;
+            break;
+          }
+        }
+      }
+      if (!dead) {
+        for (let j = larvae.length - 1; j >= 0; j--) {
+          const l = larvae[j];
+          const dx = w.x - l.x, dy = w.y - l.y;
+          const rr = l.r + 6;
+          if (dx * dx + dy * dy < rr * rr) {
+            larvae.splice(j, 1);
+            burst(l.x, l.y, 8, "200,140,255", 150);
+            dead = true;
+            break;
+          }
+        }
+      }
+      // hulls too big to trade with: bases, the monster, saucers
+      if (!dead) {
+        for (const b of bases) {
+          const dx = w.x - b.x, dy = w.y - b.y;
+          const rr = b.r * 0.85 + 6;
+          if (dx * dx + dy * dy < rr * rr) { dead = true; break; }
+        }
+      }
+      if (!dead && monster) {
+        const dx = w.x - monster.x, dy = w.y - monster.y;
+        const rr = monster.r * 0.85 + 6;
+        if (dx * dx + dy * dy < rr * rr) dead = true;
+      }
+      if (!dead && ufo && !ufo.flingUfo && ufo !== beamTarget) {
+        const dx = w.x - ufo.x, dy = w.y - ufo.y;
+        const rr = ufo.r + 6;
+        if (dx * dx + dy * dy < rr * rr) dead = true;
+      }
+      if (dead) {
+        squadron.splice(s, 1);
+        burst(w.x, w.y, 14, "125,250,255", 200);
+        sfx.wingDown();
+      }
     }
   }
 
