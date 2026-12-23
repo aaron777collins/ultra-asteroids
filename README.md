@@ -17,11 +17,15 @@ https://aaron777collins.github.io/ultra-asteroids/
 | P / Esc | Pause |
 | M | Mute |
 | R / Enter | Restart (game over) |
+| Esc | Back to menu (game over) |
+| Enter / Space | Start new game (menu) |
+| C | Continue from best wave (menu) |
 
 ## Features
 
+- **Menu & personal best** — the game opens on a title menu over a drifting field. Your personal best score and furthest wave are saved locally: **ENTER** starts a new game, **C** continues a fresh run straight at your best wave (score and lives reset, stage hazards scale). Game over offers restart or back-to-menu.
 - **Impact physics** — bullets push rocks, torque them into a spin, and flash them red. Rocks bounce off each other with mass-weighted momentum and spin exchange (no explosions).
-- **Tractor beam** — saucers always drop a tractor power-up (3 charges). Grab a rock — or the saucer itself — and slingshot it as a weapon. Flung rocks smash other rocks and one-shot UFOs. **The held object doubles as a shield**: bullets stop on it from *both* sides — enemy fire from turrets, drones and saucers is absorbed before it can reach you, while your own shots and your squadron's slam into the held rock like any asteroid hit. Sustained fire from anywhere still shatters it, so the shield is temporary.
+- **Tractor beam** — saucers always drop a tractor power-up (3 charges). Grab a rock — or the saucer itself — and slingshot it as a weapon. Flung rocks smash other rocks and one-shot UFOs. **The held object doubles as a shield**: bullets stop on it from *both* sides — enemy fire from turrets, drones and saucers is absorbed before it can reach you, while your own shots and your squadron's slam into the held rock like any asteroid hit. Sustained fire from anywhere still shatters it, so the shield is temporary. The beam itself is limited too: five seconds of firing per burst (usage meter under the charge pips — dry-firing vents it until you release E), and shattering a held rock spends one of its charges.
 - **Hostile saucers** — they shoot aimed bullets, capture *you* with a red tractor beam (1-second lock-on telegraph you can dodge — then thrust is halved while reeled in; break free!), and **inject power into asteroids**, growing them a size and armoring them (+hits, plating mass, steel rivets).
 - **Enemy bases** — from wave 2, armored Mothership hulls drift across the field with tracking turrets, a drone hatch that spawns pursuit minions, and a **gravity surge** special that hauls you and the rocks toward the hull. Tear one down (+500, two power-ups) and your own **squadron** warps in: three wingmen that hold formation, auto-engage hostiles, and fight on even after you die — but they don't respawn, so protect them.
 - **Space monster** — from wave 3, a purple horror slithers in with a long glowing tail: it **lays eggs onto rocks** (they grow, crack, and hatch into chasing larvae — pop the eggs before they hatch), and winds up to **bat rocks at you** with its tail (watch for the flash and the yellow eyes — dodge or destroy the incoming rock). Kill it (+750) and another stalks you later.

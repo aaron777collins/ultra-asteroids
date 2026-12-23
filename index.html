@@ -77,7 +77,7 @@ const LARVA_MAX       = 6;     // global cap on hatched larvae
 /* ---------------- state ---------------- */
 let state = "playing"; // playing | over
 let score = 0, wave = 1, lives = 3, shake = 0;
-let paused = false, muted = false, highScore = 0;
+let paused = false, muted = false, highScore = 0, bestWave = 1;
 let message = "", messageTime = 0;
 
 const ship = { x: 0, y: 0, vx: 0, vy: 0, angle: -Math.PI / 2, r: 12, cooldown: 0, inv: 0, thrust: false };
@@ -274,7 +274,15 @@ window.addEventListener("keydown", e => {
   if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) e.preventDefault();
   if ((e.code === "KeyP" || e.code === "Escape") && state === "playing") paused = !paused;
   if (e.code === "KeyM") muted = !muted;
-  if (state === "over" && (e.code === "KeyR" || e.code === "Enter")) reset();
+  if (state === "menu") {
+    if (e.code === "Enter" || e.code === "Space") reset();
+    else if (e.code === "KeyC" && bestWave > 1) startRun(bestWave);
+    return;
+  }
+  if (state === "over") {
+    if (e.code === "KeyR" || e.code === "Enter") reset();
+    else if (e.code === "Escape") toMenu();
+  }
 });
 window.addEventListener("keyup", e => { keys[e.code] = false; });
 window.addEventListener("blur", () => { for (const k in keys) keys[k] = false; });
@@ -321,6 +329,9 @@ function makeStars() {
 function loadHigh() {
   try { highScore = parseInt(localStorage.getItem("asteroids_high") || "0", 10) || 0; }
   catch (e) { highScore = 0; }
+  // personal best wave: how far you've ever gotten — continue unlocks from it
+  try { bestWave = Math.max(1, parseInt(localStorage.getItem("asteroids_best_wave") || "1", 10) || 1); }
+  catch (e) { bestWave = 1; }
 }
 function saveHigh() {
   if (score > highScore) {
@@ -364,6 +375,11 @@ function spawnAsteroid(x, y, size, gold) {
 }
 
 function spawnWave() {
+  // personal best: remember the furthest wave reached so a run can continue there
+  if (wave > bestWave) {
+    bestWave = wave;
+    try { localStorage.setItem("asteroids_best_wave", String(bestWave)); } catch (e) {}
+  }
   const count = 3 + wave;
   for (let i = 0; i < count; i++) {
     let x, y;
@@ -616,6 +632,20 @@ function reset() {
   paused = false;
   state = "playing";
   spawnWave();
+}
+
+// jump straight into a continued run at the player's personal best wave
+function startRun(fromWave) {
+  reset();
+  wave = Math.max(1, fromWave);
+  asteroids = []; // swap the wave-1 backdrop for the continued stage's field
+  spawnWave();
+  state = "playing";
+}
+
+function toMenu() {
+  reset();
+  state = "menu";
 }
 
 /* ---------------- UFO ---------------- */
@@ -2548,6 +2578,33 @@ function drawHud() {
   ctx.fillText("\u2190/\u2192 or A/D rotate  ·  \u2191 or W thrust  ·  SPACE fire  ·  E tractor beam  ·  P pause  ·  M mute", W / 2, H - 14);
 }
 
+function drawMenu() {
+  const pulse = 0.7 + 0.3 * Math.sin(performance.now() / 450);
+  ctx.textAlign = "center";
+  ctx.shadowColor = "rgba(110,231,255,0.8)";
+  ctx.shadowBlur = 26;
+  ctx.fillStyle = "#cfe8ff";
+  ctx.font = "700 52px 'Courier New', monospace";
+  ctx.fillText("ULTRA ASTEROIDS", W / 2, H * 0.3);
+  ctx.shadowBlur = 0;
+  ctx.font = "600 18px 'Courier New', monospace";
+  ctx.fillStyle = "#9fd0ff";
+  ctx.fillText("PERSONAL BEST — SCORE " + highScore + "  ·  WAVE " + bestWave, W / 2, H * 0.3 + 42);
+  ctx.font = "700 20px 'Courier New', monospace";
+  ctx.fillStyle = `rgba(110,231,255,${pulse.toFixed(3)})`;
+  ctx.fillText("ENTER — START NEW GAME", W / 2, H * 0.52);
+  if (bestWave > 1) {
+    ctx.fillStyle = "#7dff6e";
+    ctx.fillText("C — CONTINUE FROM WAVE " + bestWave, W / 2, H * 0.52 + 34);
+  } else {
+    ctx.fillStyle = "rgba(125,255,110,0.35)";
+    ctx.fillText("C — CONTINUE (locked — reach wave 2 to unlock)", W / 2, H * 0.52 + 34);
+  }
+  ctx.font = "14px 'Courier New', monospace";
+  ctx.fillStyle = "rgba(159,208,255,0.7)";
+  ctx.fillText("arrows/WASD fly · SPACE fire · E tractor beam · P pause · M mute", W / 2, H * 0.78);
+}
+
 function draw() {
   ctx.shadowBlur = 0;
   ctx.fillStyle = "#05060a";
@@ -2614,11 +2671,13 @@ function draw() {
   }
   ctx.globalAlpha = 1;
 
-  drawShip();
-  drawShield();
-  drawBeam();
-  drawUfoBeam();
-  drawUfoInject();
+  if (state !== "menu") {
+    drawShip();
+    drawShield();
+    drawBeam();
+    drawUfoBeam();
+    drawUfoInject();
+  }
   ctx.restore();
 
   // floating score popups
@@ -2631,7 +2690,8 @@ function draw() {
   }
   ctx.globalAlpha = 1;
 
-  drawHud();
+  if (state !== "menu") drawHud();
+  else drawMenu();
 
   // wave announcement
   if (messageTime > 0 && state === "playing") {
@@ -2664,7 +2724,7 @@ function draw() {
     ctx.fillText("GAME OVER", W / 2, H / 2 - 46);
     ctx.fillStyle = "#cfe8ff";
     ctx.font = "22px 'Courier New', monospace";
-    ctx.fillText("Score " + score + "   ·   High " + highScore, W / 2, H / 2);
+    ctx.fillText("Score " + score + "   ·   High " + highScore + "   ·   Best wave " + bestWave, W / 2, H / 2);
     if (isNewHigh) {
       ctx.fillStyle = "#ffd24d";
       ctx.font = "700 20px 'Courier New', monospace";
@@ -2672,7 +2732,7 @@ function draw() {
     }
     ctx.fillStyle = "#9fd0ff";
     ctx.font = "18px 'Courier New', monospace";
-    ctx.fillText("press R or Enter to restart", W / 2, H / 2 + (isNewHigh ? 66 : 36));
+    ctx.fillText("press R or Enter to restart · Esc for menu", W / 2, H / 2 + (isNewHigh ? 66 : 36));
   }
 }
 
@@ -2682,7 +2742,7 @@ function frame(now) {
   let dt = (now - last) / 1000;
   last = now;
   dt = Math.min(dt, 0.05); // avoid huge steps after tab switches
-  if (!paused) update(dt);
+  if (!paused && state !== "menu") update(dt);
   syncThrust();
   syncBeamHum();
   syncUfoBeamHum();
@@ -2692,7 +2752,7 @@ function frame(now) {
 
 loadHigh();
 resize();
-reset();
+toMenu();
 requestAnimationFrame(frame);
 </script>
 </body>
