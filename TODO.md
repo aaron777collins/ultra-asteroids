@@ -15,17 +15,16 @@ here is the GitHub Pages mirror — copied and pushed after every change.
 - [x] **Gravity retune (v2)** — ordinary gravity dialed back again (cap 55 px/s², roughly a
       fifth of thrust — escaping is always comfortable; rocks clump gently). Black holes
       supercharged (pull 9e6, cap 2000): inescapable inside ~180 px, everything spirals in.
+- [x] **Mobile controls (touch)** — phones/tablets (coarse pointer, first touch as fallback)
+      get on-screen controls: left-field virtual thumbstick (steer + thrust), FIRE / BEAM hold
+      buttons, NUKE tap button with charge badge, pause button, and tap targets on the menu /
+      pause / game-over screens. Keyboard and touch compose; viewport locked against
+      scroll/zoom/pinch. (Polish left: HUD scaling on very narrow screens, mouse-click support
+      for the on-screen buttons.)
 
 ## Next up
 
-- [ ] **Mobile controls (touch)**
-  - [ ] Detect touch devices; show on-screen controls only then
-  - [ ] Left thumb zone: virtual stick — horizontal = rotate, up = thrust (drag-to-steer)
-  - [ ] Right thumb zone: FIRE (hold = auto-fire), BEAM (hold = tractor), NUKE (tap; badge = charges)
-  - [ ] HUD pause / quit buttons (touch equivalents of P and ESC-quit)
-  - [ ] Viewport meta + `touch-action: none`; block scroll/zoom/pinch; scale HUD for small screens
-
-- [ ] **PeerJS multiplayer (co-op)**
+- [ ] **PeerJS multiplayer (co-op)** — in progress
   - [ ] PeerJS via CDN, loaded lazily; solo play must keep working with no network
   - [ ] Menu: HOST (shows short room code) / JOIN (type the code)
   - [ ] Host-authoritative world: rocks, enemies and black holes simulated on the host only

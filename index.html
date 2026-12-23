@@ -2,10 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Asteroids</title>
 <style>
-  html, body { margin: 0; padding: 0; height: 100%; background: #05060a; overflow: hidden; }
+  html, body { margin: 0; padding: 0; height: 100%; background: #05060a; overflow: hidden; overscroll-behavior: none; }
+  html, body, canvas { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   canvas { display: block; }
 </style>
 </head>
@@ -94,6 +95,14 @@ let shockwaves = [], popups = [];
 let nextId = 1;
 let tractorCharges = 0, beamHoldTime = 0, beamTarget = null, beamOverheat = false;
 let nukeCharges = 0, nukeFlash = 0; // tactical nuke stock + blast flash
+// phones & tablets (coarse pointer) get on-screen controls; the first real touch
+// also flips this on as a fallback for odd browsers
+let touchMode = !!(window.matchMedia && matchMedia("(pointer: coarse)").matches);
+let touchFire = false, touchBeam = false;                  // on-screen button holds
+let stickId = null, stickOX = 0, stickOY = 0, stickX = 0, stickY = 0; // virtual thumbstick
+let stickLeft = false, stickRight = false, stickThrust = false;
+const touchBtns = [];   // tappable rects registered by draw(): {id,x,y,w,h}
+const touchOwners = {}; // button id -> touch identifier holding it
 let blackHoles = [];
 let bases = [], minions = [], squadron = [];
 let monster = null, monsterTimer = 0;
@@ -235,7 +244,7 @@ function stopBeamHum() {
   beamNode = null;
 }
 function syncBeamHum() {
-  const want = keys.KeyE && tractorCharges > 0 && !beamOverheat && !muted && audioCtx && state === "playing" && !paused;
+  const want = (keys.KeyE || touchBeam) && tractorCharges > 0 && !beamOverheat && !muted && audioCtx && state === "playing" && !paused;
   if (want && !beamNode) startBeamHum();
   if (!want && beamNode) stopBeamHum();
 }
@@ -299,7 +308,82 @@ window.addEventListener("keydown", e => {
 });
 window.addEventListener("keyup", e => { keys[e.code] = false; });
 window.addEventListener("blur", () => { for (const k in keys) keys[k] = false; });
-window.addEventListener("pointerdown", () => { initAudio(); if (state === "over") reset(); });
+window.addEventListener("pointerdown", () => { initAudio(); if (state === "over" && !touchMode) reset(); });
+
+/* ---------------- touch controls ---------------- */
+// virtual stick: steer toward the drag, burn past the dead zone. Kept as its own
+// flags (not keys.*) so keyboard and touch compose instead of clobbering.
+function applyTouchInput() {
+  stickLeft = stickRight = stickThrust = false;
+  if (!touchMode || stickId === null) return;
+  const dx = stickX - stickOX, dy = stickY - stickOY;
+  const d = Math.hypot(dx, dy);
+  if (d > 12) {
+    const target = Math.atan2(dy, dx);
+    let da = target - ship.angle;
+    while (da > Math.PI) da -= TAU;
+    while (da < -Math.PI) da += TAU;
+    if (da > 0.05) stickRight = true;
+    else if (da < -0.05) stickLeft = true;
+    stickThrust = d > 26;
+  }
+}
+
+function touchXY(t) {
+  const r = canvas.getBoundingClientRect();
+  return { x: (t.clientX - r.left) * (W / r.width), y: (t.clientY - r.top) * (H / r.height) };
+}
+function hitTouchBtn(x, y) {
+  for (const b of touchBtns) if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b.id;
+  return null;
+}
+function pressTouchBtn(id) {
+  if (id === "fire") touchFire = true;
+  else if (id === "beam") touchBeam = true;
+  else if (id === "nuke") detonateNuke();
+  else if (id === "pause") { if (state === "playing") paused = !paused; }
+  else if (id === "resume") paused = false;
+  else if (id === "quit") { if (state === "playing") quitToMenu(); else if (state === "over") toMenu(); }
+  else if (id === "retry" || id === "start") reset();
+  else if (id === "continue") { if (bestWave > 1) startRun(bestWave); }
+}
+function releaseTouchBtn(id) {
+  if (id === "fire") touchFire = false;
+  else if (id === "beam") touchBeam = false;
+}
+canvas.addEventListener("touchstart", e => {
+  e.preventDefault();
+  initAudio();
+  touchMode = true;
+  for (const t of e.changedTouches) {
+    const p = touchXY(t);
+    const id = hitTouchBtn(p.x, p.y);
+    if (id) { touchOwners[id] = t.identifier; pressTouchBtn(id); continue; }
+    // left-field drag = virtual stick (only while flying)
+    if (state === "playing" && !paused && stickId === null && p.x < W * 0.55) {
+      stickId = t.identifier;
+      stickOX = stickX = p.x; stickOY = stickY = p.y;
+    }
+  }
+}, { passive: false });
+canvas.addEventListener("touchmove", e => {
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    if (t.identifier === stickId) { const p = touchXY(t); stickX = p.x; stickY = p.y; }
+  }
+}, { passive: false });
+function endTouch(e) {
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    if (t.identifier === stickId) stickId = null;
+    for (const id in touchOwners) {
+      if (touchOwners[id] === t.identifier) { releaseTouchBtn(id); delete touchOwners[id]; }
+    }
+  }
+}
+canvas.addEventListener("touchend", endTouch, { passive: false });
+canvas.addEventListener("touchcancel", endTouch, { passive: false });
+canvas.addEventListener("contextmenu", e => e.preventDefault());
 
 /* ---------------- setup ---------------- */
 function resize() {
@@ -1377,13 +1461,14 @@ function updateBlackHoles(dt) {
 }
 
 function update(dt) {
+  applyTouchInput();
   if (state === "playing") {
     // rotate
-    const rot = (keys.ArrowLeft || keys.KeyA ? -1 : 0) + (keys.ArrowRight || keys.KeyD ? 1 : 0);
+    const rot = (keys.ArrowLeft || keys.KeyA || stickLeft ? -1 : 0) + (keys.ArrowRight || keys.KeyD || stickRight ? 1 : 0);
     ship.angle += rot * 3.4 * dt;
 
     // thrust (weakened while a saucer has you captured)
-    ship.thrust = !!(keys.ArrowUp || keys.KeyW);
+    ship.thrust = !!(keys.ArrowUp || keys.KeyW || stickThrust);
     if (ship.thrust) {
       const acc = 260 * ((ufo && ufo.beamMode) ? CAPTURED_THRUST : 1);
       ship.vx += Math.cos(ship.angle) * acc * dt;
@@ -1412,7 +1497,7 @@ function update(dt) {
     rapidTime = Math.max(0, rapidTime - dt);
 
     ship.cooldown -= dt;
-    if (keys.Space && ship.cooldown <= 0) {
+    if ((keys.Space || touchFire) && ship.cooldown <= 0) {
       fire();
       ship.cooldown = rapidTime > 0 ? RAPID_COOLDOWN : FIRE_COOLDOWN;
     }
@@ -1493,8 +1578,8 @@ function update(dt) {
 
   // tractor beam (charge-based): grab a rock or the saucer, then slingshot it
   if (state === "playing") {
-    if (!keys.KeyE) beamOverheat = false; // a fresh press resets the vent
-    const beamOn = tractorCharges > 0 && !!keys.KeyE && !beamOverheat;
+    if (!(keys.KeyE || touchBeam)) beamOverheat = false; // a fresh press resets the vent
+    const beamOn = tractorCharges > 0 && !!(keys.KeyE || touchBeam) && !beamOverheat;
     // drop the target if it was destroyed
     if (beamTarget && beamTarget !== ufo && (asteroids.indexOf(beamTarget) < 0 || beamTarget.hits <= 0)) beamTarget = null;
 
@@ -2756,7 +2841,7 @@ function drawShield() {
 
 function drawBeam() {
   if (state !== "playing") return;
-  if (!keys.KeyE || tractorCharges <= 0 || beamOverheat) return;
+  if (!(keys.KeyE || touchBeam) || tractorCharges <= 0 || beamOverheat) return;
   const fx = Math.cos(ship.angle), fy = Math.sin(ship.angle);
   const perpX = -fy, perpY = fx;
   const nx0 = ship.x + fx * ship.r, ny0 = ship.y + fy * ship.r;
@@ -3013,11 +3098,62 @@ function drawHud() {
     }
   }
 
-  // controls hint
+  // controls hint (keyboard only — touch devices get on-screen controls)
+  if (!touchMode) {
   ctx.fillStyle = "rgba(160,190,220,0.45)";
   ctx.font = "14px 'Courier New', monospace";
   ctx.textAlign = "center";
   ctx.fillText("\u2190/\u2192 or A/D rotate  ·  \u2191 or W thrust  ·  SPACE fire  ·  E tractor beam  ·  Q nuke  ·  P pause  ·  ESC menu  ·  M mute", W / 2, H - 14);
+  }
+
+  // on-screen controls (touch devices)
+  if (touchMode && state === "playing" && !paused) {
+    if (stickId !== null) {
+      ctx.beginPath(); ctx.arc(stickOX, stickOY, 46, 0, TAU);
+      ctx.strokeStyle = "rgba(160,210,255,0.35)"; ctx.lineWidth = 2; ctx.stroke();
+      const sdx = stickX - stickOX, sdy = stickY - stickOY;
+      const sd = Math.hypot(sdx, sdy) || 1;
+      const kk = Math.min(sd, 46) / sd;
+      ctx.beginPath(); ctx.arc(stickOX + sdx * kk, stickOY + sdy * kk, 20, 0, TAU);
+      ctx.fillStyle = "rgba(160,210,255,0.3)"; ctx.fill();
+    }
+    touchCircleBtn("fire", W - 76, H - 92, 46, "FIRE", "255,120,110", touchFire);
+    touchCircleBtn("beam", W - 176, H - 62, 32, "BEAM", "110,231,255", touchBeam || !!keys.KeyE);
+    touchCircleBtn("nuke", W - 64, H - 198, 28, nukeCharges > 0 ? "x" + nukeCharges : "0", "255,225,77", nukeCharges > 0);
+    touchRectBtn("pause", W / 2 - 26, 8, 52, 28, "II", "160,200,255");
+  }
+}
+
+// on-screen button helpers (touch): draw + register the hit rect
+function touchCircleBtn(id, cx, cy, r, label, rgb, active) {
+  touchBtns.push({ id, x: cx - r, y: cy - r, w: r * 2, h: r * 2 });
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, TAU);
+  ctx.fillStyle = "rgba(" + rgb + "," + (active ? 0.32 : 0.12) + ")";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(" + rgb + "," + (active ? 0.95 : 0.6) + ")";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = active ? "#ffffff" : "rgba(" + rgb + ",0.9)";
+  ctx.font = "700 " + Math.max(11, Math.round(r * 0.42)) + "px 'Courier New', monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, cx, cy + 1);
+  ctx.textBaseline = "alphabetic";
+}
+function touchRectBtn(id, x, y, w, h, label, rgb) {
+  touchBtns.push({ id, x, y, w, h });
+  ctx.fillStyle = "rgba(" + rgb + ",0.14)";
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = "rgba(" + rgb + ",0.8)";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x, y, w, h);
+  ctx.fillStyle = "rgba(" + rgb + ",0.95)";
+  ctx.font = "700 14px 'Courier New', monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, x + w / 2, y + h / 2 + 1);
+  ctx.textBaseline = "alphabetic";
 }
 
 function drawMenu() {
@@ -3032,22 +3168,35 @@ function drawMenu() {
   ctx.font = "600 18px 'Courier New', monospace";
   ctx.fillStyle = "#9fd0ff";
   ctx.fillText("PERSONAL BEST — SCORE " + highScore + "  ·  WAVE " + bestWave, W / 2, H * 0.3 + 42);
-  ctx.font = "700 20px 'Courier New', monospace";
-  ctx.fillStyle = `rgba(110,231,255,${pulse.toFixed(3)})`;
-  ctx.fillText("ENTER — START NEW GAME", W / 2, H * 0.52);
-  if (bestWave > 1) {
-    ctx.fillStyle = "#7dff6e";
-    ctx.fillText("C — CONTINUE FROM WAVE " + bestWave, W / 2, H * 0.52 + 34);
+  if (touchMode) {
+    // tap targets instead of key hints
+    touchRectBtn("start", W / 2 - 110, H * 0.5, 220, 46, "START NEW GAME", "110,231,255");
+    if (bestWave > 1) {
+      touchRectBtn("continue", W / 2 - 110, H * 0.5 + 60, 220, 42, "CONTINUE — WAVE " + bestWave, "125,255,110");
+    } else {
+      ctx.font = "600 14px 'Courier New', monospace";
+      ctx.fillStyle = "rgba(125,255,110,0.35)";
+      ctx.fillText("continue unlocks at wave 2", W / 2, H * 0.5 + 82);
+    }
   } else {
-    ctx.fillStyle = "rgba(125,255,110,0.35)";
-    ctx.fillText("C — CONTINUE (locked — reach wave 2 to unlock)", W / 2, H * 0.52 + 34);
+    ctx.font = "700 20px 'Courier New', monospace";
+    ctx.fillStyle = `rgba(110,231,255,${pulse.toFixed(3)})`;
+    ctx.fillText("ENTER — START NEW GAME", W / 2, H * 0.52);
+    if (bestWave > 1) {
+      ctx.fillStyle = "#7dff6e";
+      ctx.fillText("C — CONTINUE FROM WAVE " + bestWave, W / 2, H * 0.52 + 34);
+    } else {
+      ctx.fillStyle = "rgba(125,255,110,0.35)";
+      ctx.fillText("C — CONTINUE (locked — reach wave 2 to unlock)", W / 2, H * 0.52 + 34);
+    }
+    ctx.font = "14px 'Courier New', monospace";
+    ctx.fillStyle = "rgba(159,208,255,0.7)";
+    ctx.fillText("arrows/WASD fly · SPACE fire · E tractor beam · Q nuke · P pause · M mute", W / 2, H * 0.78);
   }
-  ctx.font = "14px 'Courier New', monospace";
-  ctx.fillStyle = "rgba(159,208,255,0.7)";
-  ctx.fillText("arrows/WASD fly · SPACE fire · E tractor beam · Q nuke · P pause · M mute", W / 2, H * 0.78);
 }
 
 function draw() {
+  touchBtns.length = 0; // touch hit-rects are re-registered as buttons draw
   ctx.shadowBlur = 0;
   ctx.fillStyle = "#05060a";
   ctx.fillRect(0, 0, W, H);
@@ -3159,7 +3308,11 @@ function draw() {
     ctx.textAlign = "center";
     ctx.fillText("PAUSED", W / 2, H / 2 - 8);
     ctx.font = "16px 'Courier New', monospace";
-    ctx.fillText("P resume  ·  ESC quit to menu", W / 2, H / 2 + 26);
+    ctx.fillText(touchMode ? "tap a button below" : "P resume  ·  ESC quit to menu", W / 2, H / 2 + 26);
+    if (touchMode) {
+      touchRectBtn("resume", W / 2 - 128, H / 2 + 48, 118, 40, "RESUME", "125,255,110");
+      touchRectBtn("quit", W / 2 + 10, H / 2 + 48, 118, 40, "MENU", "255,120,110");
+    }
   }
 
   if (state === "over") {
@@ -3178,14 +3331,21 @@ function draw() {
       ctx.font = "700 20px 'Courier New', monospace";
       ctx.fillText("NEW HIGH SCORE!", W / 2, H / 2 + 32);
     }
-    ctx.fillStyle = "#9fd0ff";
-    ctx.font = "18px 'Courier New', monospace";
-    ctx.fillText("press R or Enter to restart · Esc for menu", W / 2, H / 2 + (isNewHigh ? 66 : 36));
-    if (bestWave > 1) {
-      // don't force a wave-1 restart: dying still lets you continue your best stage
-      ctx.fillStyle = "#7dff6e";
-      ctx.font = "700 18px 'Courier New', monospace";
-      ctx.fillText("C — CONTINUE FROM WAVE " + bestWave, W / 2, H / 2 + (isNewHigh ? 96 : 66));
+    if (touchMode) {
+      const by = H / 2 + (isNewHigh ? 70 : 40);
+      touchRectBtn("retry", W / 2 - 168, by, 104, 42, "RETRY", "110,231,255");
+      if (bestWave > 1) touchRectBtn("continue", W / 2 - 52, by, 104, 42, "CONTINUE", "125,255,110");
+      touchRectBtn("quit", W / 2 + 64, by, 104, 42, "MENU", "255,120,110");
+    } else {
+      ctx.fillStyle = "#9fd0ff";
+      ctx.font = "18px 'Courier New', monospace";
+      ctx.fillText("press R or Enter to restart · Esc for menu", W / 2, H / 2 + (isNewHigh ? 66 : 36));
+      if (bestWave > 1) {
+        // don't force a wave-1 restart: dying still lets you continue your best stage
+        ctx.fillStyle = "#7dff6e";
+        ctx.font = "700 18px 'Courier New', monospace";
+        ctx.fillText("C — CONTINUE FROM WAVE " + bestWave, W / 2, H / 2 + (isNewHigh ? 96 : 66));
+      }
     }
   }
 }
