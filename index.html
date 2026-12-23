@@ -68,6 +68,11 @@ const BASE_R          = 46;    // px — enemy base hull radius
 const MINION_MAX      = 4;     // global cap on spawned drones
 const SQUAD_SIZE      = 3;     // wingmen granted per base kill
 const WING_FIRE_CD    = 0.45;  // seconds between wingman shots
+const MAX_LIVES       = 6;     // heart power-up cap
+const MONSTER_HP      = 12;    // space monster strength
+const MONSTER_R       = 26;    // px — monster body radius
+const EGG_GROW_TIME   = 9;     // seconds for an egg to mature and hatch
+const LARVA_MAX       = 6;     // global cap on hatched larvae
 
 /* ---------------- state ---------------- */
 let state = "playing"; // playing | over
@@ -86,6 +91,8 @@ let nextId = 1;
 let tractorCharges = 0, beamHoldTime = 0, beamTarget = null;
 let blackHoles = [];
 let bases = [], minions = [], squadron = [];
+let monster = null, monsterTimer = 0;
+let eggs = [], larvae = [];
 
 /* ---------------- audio (synthesized, no files needed) ---------------- */
 let audioCtx = null;
@@ -147,7 +154,12 @@ const sfx = {
   baseSpawn() { tone(120, 0.5, "sawtooth", 0.1, 60); noise(0.4, 0.08, 300); },
   surge()     { tone(80, 0.9, "sine", 0.12, 240); },
   squadronIn(){ tone(440, 0.1, "square", 0.1); setTimeout(() => tone(660, 0.1, "square", 0.1), 100); setTimeout(() => tone(880, 0.16, "square", 0.1), 200); },
-  wingShot()  { tone(950, 0.05, "square", 0.035, 600); }
+  wingShot()  { tone(950, 0.05, "square", 0.035, 600); },
+  monsterSpawn(){ tone(55, 1.0, "sawtooth", 0.13, 110); noise(0.7, 0.1, 260); },
+  eggLay()    { tone(240, 0.14, "sine", 0.09, 90); },
+  hatch()     { tone(300, 0.12, "square", 0.08, 620); },
+  bat()       { noise(0.16, 0.16, 900); tone(140, 0.18, "sawtooth", 0.1, 420); },
+  monsterHit(){ tone(90, 0.1, "square", 0.1, 60); }
 };
 
 function startThrustNode() {
@@ -316,6 +328,7 @@ function addAsteroid(x, y, size, vx, vy, spin, gold) {
     glow: 0, // red flash amount, 0..1
     gold: !!gold, // rare bonus rock
     armored: false, // saucer-injected plating: extra hits + mass
+    bat: 0, // >0 while a monster-tail-batted rock ignores the speed cap
     fling: 0, // >0 while a slingshot-launched rock is a weapon
     verts, n
   });
@@ -347,6 +360,8 @@ function spawnWave() {
   }
   // enemy bases hunt you from wave 2 onward
   if (wave >= 2) spawnBase();
+  // the space monster arrives from wave 3
+  if (wave >= 3 && !monster) spawnMonster();
   message = "WAVE " + wave;
   messageTime = 2.2;
 }
@@ -438,7 +453,8 @@ const POWERUP_INFO = {
   shield:  { color: "#4dd2ff", rgb: "77,210,255", label: "S" },
   triple:  { color: "#ffd24d", rgb: "255,210,77", label: "3" },
   rapid:   { color: "#7dff6e", rgb: "125,255,110", label: "R" },
-  tractor: { color: "#6ee7ff", rgb: "110,231,255", label: "T" }
+  tractor: { color: "#6ee7ff", rgb: "110,231,255", label: "T" },
+  heart:   { color: "#ff5d7a", rgb: "255,93,122", label: "+" }
 };
 
 function spawnPowerup(x, y, forcedType) {
@@ -452,6 +468,7 @@ function applyPowerup(type) {
   if (type === "shield") shieldTime = SHIELD_TIME;
   else if (type === "triple") tripleTime = TRIPLE_TIME;
   else if (type === "rapid") rapidTime = RAPID_TIME;
+  else if (type === "heart") lives = Math.min(lives + 1, MAX_LIVES); // extra heart!
   else tractorCharges += TRACTOR_PER_DROP; // tractor: +3 slingshot uses
   sfx.powerup();
 }
@@ -506,8 +523,9 @@ function destroyAsteroid(j, nx, ny) {
   shockwaves.push({ x: a.x, y: a.y, r: 10, maxR: radius });
   applyShockwave(a.x, a.y, radius, power);
 
-  // gold rocks always drop a power-up
-  if (a.gold || Math.random() < POWERUP_CHANCE) spawnPowerup(a.x, a.y);
+  // reinforced rocks can cough up an extra heart
+  if (a.armored && Math.random() < 0.3) spawnPowerup(a.x, a.y, "heart");
+  else if (a.gold || Math.random() < POWERUP_CHANCE) spawnPowerup(a.x, a.y);
 
   // split into faster chunks flying along the impact direction
   if (a.size > 1) {
@@ -563,6 +581,7 @@ function reset() {
   shockwaves = []; popups = [];
   beamTarget = null; tractorCharges = 0; beamHoldTime = 0;
   bases = []; minions = []; squadron = [];
+  monster = null; monsterTimer = 0; eggs = []; larvae = [];
   score = 0; wave = 1; lives = 3;
   paused = false;
   state = "playing";
@@ -657,6 +676,8 @@ function nearestHostile(x, y, range) {
   if (ufo) { const d = Math.hypot(ufo.x - x, ufo.y - y); if (d < bestD) { bestD = d; best = ufo; } }
   for (const m of minions) { const d = Math.hypot(m.x - x, m.y - y); if (d < bestD) { bestD = d; best = m; } }
   for (const b of bases) { const d = Math.hypot(b.x - x, b.y - y); if (d < bestD) { bestD = d; best = b; } }
+  if (monster) { const d = Math.hypot(monster.x - x, monster.y - y) - monster.r; if (d < bestD) { bestD = d; best = monster; } }
+  for (const l of larvae) { const d = Math.hypot(l.x - x, l.y - y); if (d < bestD) { bestD = d; best = l; } }
   return best;
 }
 
@@ -774,6 +795,161 @@ function updateSquadron(dt) {
         life: rand(0.1, 0.25), max: 0.25, color: "125,250,255"
       });
     }
+  }
+}
+
+/* ---------------- space monster ---------------- */
+function spawnMonster() {
+  const verts = [];
+  const n = 11;
+  for (let i = 0; i < n; i++) verts.push(rand(0.78, 1.22));
+  const hp = MONSTER_HP + Math.floor(wave / 2);
+  monster = {
+    x: Math.random() < 0.5 ? -50 : W + 50,
+    y: rand(H * 0.2, H * 0.8),
+    vx: 0, vy: 0,
+    health: hp, maxHealth: hp,
+    r: MONSTER_R, t: rand(0, TAU), flash: 0,
+    eggTimer: rand(2.5, 4), batTimer: rand(4, 6), windup: 0, batTarget: null,
+    verts, n, trail: []
+  };
+  message = "!! SPACE MONSTER !!";
+  messageTime = 2.2;
+  sfx.monsterSpawn();
+}
+
+function eggPos(e) {
+  const a = e.a;
+  return {
+    x: a.x + Math.cos(a.angle + e.rel) * a.r * 0.82,
+    y: a.y + Math.sin(a.angle + e.rel) * a.r * 0.82
+  };
+}
+
+function destroyMonster() {
+  const m = monster;
+  monster = null;
+  monsterTimer = rand(16, 26); // another one will come...
+  score += 750;
+  popups.push({ x: m.x, y: m.y - m.r, life: 1.4, text: "+750 MONSTER SLAIN", color: "200,140,255" });
+  burst(m.x, m.y, 44, "200,140,255", 320);
+  shockwaves.push({ x: m.x, y: m.y, r: 10, maxR: 300 });
+  applyShockwave(m.x, m.y, 300, 360);
+  shake = Math.min(shake + 12, 16);
+  sfx.explode(true);
+  if (Math.random() < 0.4) spawnPowerup(m.x, m.y, "heart"); // 40% heart, else random
+  else spawnPowerup(m.x, m.y);
+}
+
+function updateMonster(dt) {
+  if (!monster) {
+    // replacements stalk you from wave 3 on
+    if (state === "playing" && wave >= 3) {
+      monsterTimer -= dt;
+      if (monsterTimer <= 0) spawnMonster();
+    }
+    return;
+  }
+  const m = monster;
+  m.t += dt;
+  m.flash = Math.max(0, m.flash - dt * 3);
+  m.trail.push({ x: m.x, y: m.y });
+  if (m.trail.length > 26) m.trail.shift();
+  if (state !== "playing") return;
+
+  // slither slowly toward the player
+  const dx = ship.x - m.x, dy = ship.y - m.y;
+  const d = Math.hypot(dx, dy) || 1;
+  const acc = m.windup > 0 ? 8 : 55;
+  m.vx += (dx / d) * acc * dt;
+  m.vy += (dy / d) * acc * dt;
+  const fr = Math.exp(-0.6 * dt);
+  m.vx *= fr; m.vy *= fr;
+  const cap = m.windup > 0 ? 30 : 95;
+  const sp = Math.hypot(m.vx, m.vy);
+  if (sp > cap) { m.vx *= cap / sp; m.vy *= cap / sp; }
+  m.x += m.vx * dt; m.y += m.vy * dt;
+  wrap(m);
+
+  // long tail: wind up, then BAT the nearest rock at the player
+  if (m.windup > 0) {
+    m.windup -= dt;
+    if (m.windup <= 0) {
+      const t = m.batTarget;
+      if (t && asteroids.indexOf(t) >= 0) {
+        const bdx = ship.x - t.x, bdy = ship.y - t.y;
+        const bd = Math.hypot(bdx, bdy) || 1;
+        t.vx = (bdx / bd) * 430 + m.vx * 0.5;
+        t.vy = (bdy / bd) * 430 + m.vy * 0.5;
+        t.bat = 1.6; // outruns the normal speed cap while it flies at you
+        t.glow = 1;
+        t.spin = clamp(t.spin + rand(-3, 3), -MAX_SPIN, MAX_SPIN);
+        burst(t.x, t.y, 10, "200,140,255", 200);
+        shake = Math.min(shake + 4, 12);
+        sfx.bat();
+      }
+      m.batTarget = null;
+      m.batTimer = rand(5, 8);
+    }
+  } else {
+    m.batTimer -= dt;
+    if (m.batTimer <= 0) {
+      let best = null, bestD = 170; // tail reach, edge-to-edge
+      for (const a of asteroids) {
+        const ad = Math.hypot(a.x - m.x, a.y - m.y) - a.r;
+        if (ad < bestD) { bestD = ad; best = a; }
+      }
+      if (best) { m.windup = 0.55; m.batTarget = best; }
+      else m.batTimer = 1.5; // nothing in reach — keep hunting
+    }
+  }
+
+  // lay eggs onto rocks (max 2 per rock)
+  m.eggTimer -= dt;
+  if (m.eggTimer <= 0) {
+    const candidates = asteroids.filter(a => eggs.filter(e => e.a === a).length < 2);
+    if (candidates.length) {
+      const rock = candidates[Math.floor(Math.random() * candidates.length)];
+      const egg = { a: rock, rel: rand(0, TAU), grow: 0 };
+      eggs.push(egg);
+      const ep = eggPos(egg);
+      burst(ep.x, ep.y, 5, "200,140,255", 90);
+      sfx.eggLay();
+    }
+    m.eggTimer = rand(4, 6.5);
+  }
+}
+
+function updateEggs(dt) {
+  for (let i = eggs.length - 1; i >= 0; i--) {
+    const e = eggs[i];
+    if (asteroids.indexOf(e.a) < 0) { eggs.splice(i, 1); continue; } // host rock is gone
+    e.grow += dt / EGG_GROW_TIME;
+    if (e.grow >= 1) {
+      // hatch!
+      const ep = eggPos(e);
+      eggs.splice(i, 1);
+      if (larvae.length < LARVA_MAX) {
+        larvae.push({ x: ep.x, y: ep.y, vx: rand(-60, 60), vy: rand(-60, 60), r: 8, t: rand(0, TAU) });
+        burst(ep.x, ep.y, 10, "200,140,255", 160);
+        sfx.hatch();
+      }
+    }
+  }
+}
+
+function updateLarvae(dt) {
+  for (const l of larvae) {
+    l.t += dt;
+    if (state !== "playing") continue;
+    // wriggle toward the player
+    const dx = ship.x - l.x, dy = ship.y - l.y;
+    const d = Math.hypot(dx, dy) || 1;
+    l.vx += ((dx / d) * 120 - l.vx) * Math.min(1, 1.4 * dt);
+    l.vy += ((dy / d) * 120 - l.vy) * Math.min(1, 1.4 * dt);
+    l.x += (l.vx + Math.cos(l.t * 5) * 30) * dt;
+    l.y += (l.vy + Math.sin(l.t * 5) * 30) * dt;
+    wrap(l);
   }
 }
 
@@ -945,7 +1121,8 @@ function update(dt) {
     a.angle += a.spin * dt;
     a.spin *= Math.exp(-0.4 * dt);
     const spd = Math.hypot(a.vx, a.vy);
-    if (a.fling <= 0 && spd > MAX_AST_SPEED) { a.vx *= MAX_AST_SPEED / spd; a.vy *= MAX_AST_SPEED / spd; }
+    if (a.fling <= 0 && a.bat <= 0 && spd > MAX_AST_SPEED) { a.vx *= MAX_AST_SPEED / spd; a.vy *= MAX_AST_SPEED / spd; }
+    a.bat = Math.max(0, a.bat - dt);
     a.glow = Math.max(0, a.glow - dt * 1.6);
     if (a.fling > 0) {
       a.fling -= dt;
@@ -1122,6 +1299,28 @@ function update(dt) {
         a.vx *= 0.7; a.vy *= 0.7;
         sfx.smash();
         break;
+      }
+    }
+    // slingshot rocks can also hurt the monster and its young
+    if (monster) {
+      const dx = monster.x - a.x, dy = monster.y - a.y;
+      const rr = monster.r + a.r;
+      if (dx * dx + dy * dy < rr * rr) {
+        monster.health -= 3; monster.flash = 1;
+        a.vx *= 0.4; a.vy *= 0.4;
+        burst(monster.x, monster.y, 12, "200,140,255", 220);
+        shake = Math.min(shake + 5, 12);
+        sfx.smash();
+        if (monster.health <= 0) destroyMonster();
+      }
+    }
+    for (let j = larvae.length - 1; j >= 0; j--) {
+      const l = larvae[j];
+      const dx = l.x - a.x, dy = l.y - a.y;
+      if (dx * dx + dy * dy < (l.r + a.r) * (l.r + a.r)) {
+        burst(l.x, l.y, 8, "200,140,255", 150);
+        larvae.splice(j, 1);
+        sfx.smash();
       }
     }
   }
@@ -1322,6 +1521,9 @@ function update(dt) {
   updateBases(dt);
   updateMinions(dt);
   updateSquadron(dt);
+  updateMonster(dt);
+  updateEggs(dt);
+  updateLarvae(dt);
 
   // UFO bullets vs ship
   for (let i = ufoBullets.length - 1; i >= 0; i--) {
@@ -1410,6 +1612,48 @@ function update(dt) {
         }
       }
     }
+    if (!hit && monster) {
+      const dx = b.x - monster.x, dy = b.y - monster.y;
+      if (dx * dx + dy * dy < (monster.r + 3) * (monster.r + 3)) {
+        monster.health--;
+        monster.flash = 1;
+        burst(b.x, b.y, 6, "200,140,255", 150);
+        sfx.monsterHit();
+        if (monster.health <= 0) destroyMonster();
+        hit = true;
+      }
+    }
+    if (!hit) {
+      for (let j = eggs.length - 1; j >= 0; j--) { // pop eggs before they hatch
+        const e = eggs[j];
+        const ep = eggPos(e);
+        const dx = b.x - ep.x, dy = b.y - ep.y;
+        const rr = 5 + e.grow * 9 + 3;
+        if (dx * dx + dy * dy < rr * rr) {
+          burst(ep.x, ep.y, 8, "200,140,255", 140);
+          score += 25;
+          popups.push({ x: ep.x, y: ep.y - 10, life: 0.8, text: "+25", color: "200,140,255" });
+          eggs.splice(j, 1);
+          hit = true;
+          break;
+        }
+      }
+    }
+    if (!hit) {
+      for (let j = larvae.length - 1; j >= 0; j--) {
+        const l = larvae[j];
+        const dx = b.x - l.x, dy = b.y - l.y;
+        if (dx * dx + dy * dy < (l.r + 3) * (l.r + 3)) {
+          burst(l.x, l.y, 8, "200,140,255", 150);
+          sfx.explode(false);
+          score += 75;
+          popups.push({ x: l.x, y: l.y - 10, life: 0.8, text: "+75", color: "200,140,255" });
+          larvae.splice(j, 1);
+          hit = true;
+          break;
+        }
+      }
+    }
     if (hit) bullets.splice(i, 1);
   }
 
@@ -1458,6 +1702,30 @@ function update(dt) {
       if (dx * dx + dy * dy < rr * rr) {
         minions.splice(j, 1);
         burst(m.x, m.y, 10, "140,255,150", 170);
+        if (shieldTime > 0) { sfx.shieldHit(); } else { killShip(); }
+        break;
+      }
+    }
+    if (monster) {
+      const dx = ship.x - monster.x, dy = ship.y - monster.y;
+      const rr = monster.r * 0.85 + ship.r * 0.8;
+      if (dx * dx + dy * dy < rr * rr) {
+        if (shieldTime > 0) {
+          sfx.shieldHit();
+          monster.health -= 3; monster.flash = 1;
+          if (monster.health <= 0) destroyMonster();
+        } else {
+          killShip(); // the monster goes down with you
+        }
+      }
+    }
+    for (let j = larvae.length - 1; j >= 0; j--) {
+      const l = larvae[j];
+      const dx = ship.x - l.x, dy = ship.y - l.y;
+      const rr = l.r + ship.r * 0.8;
+      if (dx * dx + dy * dy < rr * rr) {
+        larvae.splice(j, 1);
+        burst(l.x, l.y, 8, "200,140,255", 150);
         if (shieldTime > 0) { sfx.shieldHit(); } else { killShip(); }
         break;
       }
@@ -1709,29 +1977,161 @@ function drawWingman(w) {
   ctx.restore();
 }
 
+function drawMonster() {
+  if (!monster) return;
+  const m = monster;
+  ctx.save();
+  // long tail: tapered glowing trail
+  if (m.trail.length > 2) {
+    ctx.lineCap = "round";
+    for (let i = 1; i < m.trail.length; i++) {
+      const p0 = m.trail[i - 1], p1 = m.trail[i];
+      if (Math.hypot(p1.x - p0.x, p1.y - p0.y) > 100) continue; // skip wrap jumps
+      const frac = i / m.trail.length;
+      ctx.strokeStyle = m.windup > 0
+        ? `rgba(255,120,220,${(0.2 + 0.5 * frac).toFixed(3)})`
+        : `rgba(160,100,220,${(0.1 + 0.3 * frac).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1, frac * 9);
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+      ctx.stroke();
+    }
+  }
+  ctx.translate(m.x, m.y);
+  // breathing blob body
+  ctx.shadowColor = m.flash > 0 ? "rgba(255,255,255,0.9)" : "rgba(190,110,255,0.65)";
+  ctx.shadowBlur = 18;
+  ctx.beginPath();
+  for (let i = 0; i < m.n; i++) {
+    const ang = (i / m.n) * TAU;
+    const rr = m.r * m.verts[i] * (1 + Math.sin(m.t * 3 + i) * 0.04);
+    const px = Math.cos(ang) * rr, py = Math.sin(ang) * rr;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = m.flash > 0.3 ? "rgba(255,220,255,0.55)" : "rgba(70,35,100,0.6)";
+  ctx.fill();
+  ctx.strokeStyle = m.flash > 0 ? "rgba(255,200,255,0.95)" : "rgba(190,120,255,0.85)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  // eyes track the ship
+  const ea = Math.atan2(ship.y - m.y, ship.x - m.x);
+  ctx.shadowBlur = 8;
+  ctx.shadowColor = "rgba(255,80,80,0.9)";
+  ctx.fillStyle = m.windup > 0 ? "#ffdf6e" : "#ff6e6e";
+  for (const side of [-0.42, 0.42]) {
+    ctx.beginPath();
+    ctx.arc(Math.cos(ea + side) * m.r * 0.45, Math.sin(ea + side) * m.r * 0.45, 3.4, 0, TAU);
+    ctx.fill();
+  }
+  // wind-up tell
+  if (m.windup > 0) {
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = `rgba(255,140,220,${(0.6 + 0.4 * Math.sin(performance.now() / 60)).toFixed(3)})`;
+    ctx.font = "700 14px 'Courier New', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("!", 0, -m.r - 16);
+  }
+  // hp bar
+  ctx.shadowBlur = 0;
+  const bw = m.r * 2;
+  ctx.strokeStyle = "rgba(200,140,255,0.7)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(-bw / 2, -m.r - 12, bw, 5);
+  ctx.fillStyle = "rgba(200,140,255,0.85)";
+  ctx.fillRect(-bw / 2, -m.r - 12, bw * clamp(m.health / m.maxHealth, 0, 1), 5);
+  ctx.restore();
+}
+
+function drawEgg(e) {
+  const ep = eggPos(e);
+  const size = 4 + e.grow * 9;
+  const pulse = 1 + Math.sin(performance.now() / (220 - e.grow * 140)) * 0.12;
+  ctx.save();
+  ctx.translate(ep.x, ep.y);
+  ctx.shadowColor = "rgba(200,140,255,0.8)";
+  ctx.shadowBlur = 8 + e.grow * 8;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, size * 0.75 * pulse, size * pulse, e.a.angle + e.rel, 0, TAU);
+  ctx.fillStyle = e.grow > 0.7 ? "rgba(230,170,255,0.75)" : "rgba(170,110,230,0.6)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(220,170,255,0.9)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  if (e.grow > 0.7) { // cracks form near hatching
+    ctx.strokeStyle = "rgba(255,255,255,0.8)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(-size * 0.4, -size * 0.2);
+    ctx.lineTo(0, size * 0.1);
+    ctx.lineTo(size * 0.3, -size * 0.3);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawLarva(l) {
+  ctx.save();
+  ctx.translate(l.x, l.y);
+  ctx.rotate(Math.atan2(l.vy, l.vx));
+  ctx.shadowColor = "rgba(200,140,255,0.8)";
+  ctx.shadowBlur = 8;
+  // wiggling teardrop body
+  const wig = Math.sin(l.t * 8) * 4;
+  ctx.beginPath();
+  ctx.moveTo(l.r, 0);
+  ctx.quadraticCurveTo(0, wig, -l.r, 0);
+  ctx.quadraticCurveTo(0, -l.r * 0.9 + wig, l.r, 0);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(90,45,130,0.7)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(200,140,255,0.9)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fillStyle = "#ff6e6e";
+  ctx.beginPath();
+  ctx.arc(l.r * 0.4, 0, 1.8, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawPowerup(p) {
   const info = POWERUP_INFO[p.type];
   ctx.save();
   ctx.translate(p.x, p.y);
   if (p.life < 3 && Math.floor(p.life * 6) % 2 === 0) ctx.globalAlpha = 0.35; // blink before expiring
   ctx.rotate(p.angle);
-  ctx.beginPath();
-  ctx.moveTo(0, -11); ctx.lineTo(11, 0); ctx.lineTo(0, 11); ctx.lineTo(-11, 0);
-  ctx.closePath();
-  ctx.fillStyle = "rgba(0,0,0,0.45)";
-  ctx.fill();
   ctx.shadowColor = info.color;
   ctx.shadowBlur = 10;
+  if (p.type === "heart") {
+    // pulsing heart instead of the diamond
+    const beat = 1 + Math.sin(performance.now() / 180) * 0.12;
+    ctx.scale(beat, beat);
+    ctx.beginPath();
+    ctx.moveTo(0, 10);
+    ctx.bezierCurveTo(-12, 0, -9, -9, 0, -3);
+    ctx.bezierCurveTo(9, -9, 12, 0, 0, 10);
+    ctx.closePath();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(0, -11); ctx.lineTo(11, 0); ctx.lineTo(0, 11); ctx.lineTo(-11, 0);
+    ctx.closePath();
+  }
+  ctx.fillStyle = "rgba(0,0,0,0.45)";
+  ctx.fill();
   ctx.strokeStyle = info.color;
   ctx.lineWidth = 2;
   ctx.stroke();
   ctx.rotate(-p.angle);
   ctx.shadowBlur = 0;
-  ctx.fillStyle = info.color;
-  ctx.font = "bold 12px 'Courier New', monospace";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(info.label, 0, 1);
+  if (p.type !== "heart") { // hearts speak for themselves
+    ctx.fillStyle = info.color;
+    ctx.font = "bold 12px 'Courier New', monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(info.label, 0, 1);
+  }
   ctx.restore();
 }
 
@@ -2077,11 +2477,14 @@ function draw() {
 
   for (const p of powerups) drawPowerup(p);
   for (const a of asteroids) drawAsteroid(a);
+  for (const e of eggs) drawEgg(e);
   for (const bh of blackHoles) drawBlackHole(bh);
   drawUfo();
   for (const b of bases) drawBase(b);
   for (const m of minions) drawMinion(m);
   for (const w of squadron) drawWingman(w);
+  drawMonster();
+  for (const l of larvae) drawLarva(l);
 
   // UFO bullets
   ctx.shadowColor = "rgba(120,255,150,0.9)";
